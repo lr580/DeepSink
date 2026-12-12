@@ -25,15 +25,15 @@ test('真实队列组件能显示无手工位置的等待任务和采样时间',
     assert.match(managed, /待分配服务器/)
     assert.match(managed, /停止新增派发/)
     assert.match(managed, /已准备：新服、旧服/)
-    // controller 面板把预览结果分成可派发与暂不可派发两组，并标出这次采样的时间；说明文字只在悬停提示里。
+    // controller 面板只汇总数量，可派发状态与阻塞原因贴在队列行上，同一批任务不重复列两遍。
     const preview = {tasks:[{task_id:'ready',name:'可跑任务',candidates:{old:[3]},explanations:['old 候选 GPU 3'],required_mib:16000},{task_id:'wait',name:'gba_v3_seed_44',candidates:{},explanations:['old 没有空闲 GPU'],required_mib:16384}],first_candidate:'ready',sampled_at:{old:'2026-12-12T21:20:21+08:00'},errors:{}}
-    const panel = await renderToString(createSSRApp(Queue,{active:[],waiting:[],queue:[],live:{},controller:{running:true},dispatches:[],preview}))
+    const queued = [{task_id:'ready',name:'可跑任务',allowed_server_ids:['old'],gpu_ids:null,min_free_mib:16000,execution_ready:true,prepared_server_ids:['old']},{task_id:'wait',name:'gba_v3_seed_44',allowed_server_ids:['old'],gpu_ids:null,min_free_mib:16384,execution_ready:true,prepared_server_ids:['old']}]
+    const panel = await renderToString(createSSRApp(Queue,{active:[],waiting:[],queue:queued,live:{},controller:{running:true},dispatches:[],preview}))
+    assert.match(panel, /可派发 1、阻塞 1/)
     assert.match(panel, /可立即派发/)
     assert.match(panel, /暂不可派发/)
-    assert.match(panel, /下一轮派发/)
     assert.match(panel, /旧服务器 GPU 3/)
-    assert.match(panel, /没有空闲 GPU/)
-    assert.match(panel, /旧服务器/)
+    assert.equal((panel.match(/没有空闲 GPU/g)||[]).length, 1)
     assert.match(panel, /12\/12/)
     assert.doesNotMatch(panel, /候选 GPU/)
     assert.doesNotMatch(panel, /本机管理唯一队列/)

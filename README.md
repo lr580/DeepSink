@@ -80,6 +80,7 @@ deepsink plan show scale
 ## 详细文档
 
 - 使用看板
+  - [备份与恢复本机数据](docs/backup.md)：本地完整归档、双服上传及恢复前核对。
   - [网页操作与常见问题](docs/board_help.md) · [命令与 Python 接口](docs/commands.md)
   - 网页和终端启动、Windows 隐藏后台运行、状态查询、停止与历史移交见[本机调度器说明](docs/board_controller.md)。
 - 开发与迁移

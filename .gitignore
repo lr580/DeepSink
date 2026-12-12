@@ -1,5 +1,6 @@
 # 本机状态：数据库、连接配置、导出产物和扫描材料都不入 Git
 /.local/
+/backups/
 
 # Python
 __pycache__/

@@ -1,0 +1,789 @@
+"""检查实验结果对比的可选依赖、指标单位、运行身份及统一导出入口。"""
+
+import builtins
+import contextlib
+import copy
+import importlib.util
+import io
+import json
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+from deepsink.comparison import admission, build_results, export_results, pending_items, plan_coverage
+from deepsink.main import main
+
+
+def sample():
+    """两个同名实验的不同运行必须在对比表中保留两行。"""
+    task = dict(task_id='task-one', name='test & run', model='V3', dataset='SD', seed=42, status='completed',
+                condition='no_smoother', runs=[dict(
+                    run_id='run_one', server_id='old', metrics={
+                        'overall': {'MAE': 2.5, 'MAPE': 0.125, 'RMSE': 4.5},
+                        'horizon_3': {'MAE': 1.5, 'MAPE': 0.1, 'RMSE': 3.5}},
+                    input_len=12, output_len=12, result_path='checkpoints/a/test_metrics.json',
+                    status='completed', audit_meta={'passed': True}, resumed_from=None)])
+    other = copy.deepcopy(task)
+    other['task_id'] = 'task-two'
+    other['runs'][0].update(run_id='run_two', server_id='new', input_len=None,
+                            metrics={'overall': {'MAE': 6.5, 'MAPE': 0.25, 'RMSE': 8.5}})
+    return [task, other]
+
+
+class OptionalLibraryTests(unittest.TestCase):
+    def test_missing_dependency_has_install_hint_and_leaves_no_output(self):
+        original = builtins.__import__
+
+        def no_library(name, *args, **kwargs):
+            if name == 'llm_tfp':
+                raise ModuleNotFoundError('llm_tfp')
+            return original(name, *args, **kwargs)
+
+        with tempfile.TemporaryDirectory() as folder:
+            output = Path(folder) / 'report'
+            with mock.patch('builtins.__import__', side_effect=no_library):
+                with self.assertRaisesRegex(ValueError, 'pip install'):
+                    build_results(sample())
+                with mock.patch('deepsink.task_store.is_legacy', return_value=False), \
+                     mock.patch('deepsink.plan_store.select_plans', return_value=[]), \
+                     mock.patch('deepsink.task_store.select_tasks', return_value=sample()), \
+                     contextlib.redirect_stderr(io.StringIO()) as error:
+                    self.assertEqual(main(['export', '--format', 'comparison', '--db', 'unused.db',
+                                           '--output', str(output)]), 2)
+                self.assertIn('pip install', error.getvalue())
+            self.assertFalse(output.exists())
+
+    def test_comparison_options_cannot_silently_change_detail_export(self):
+        with tempfile.TemporaryDirectory() as folder:
+            output = Path(folder) / 'details.xlsx'
+            for option in (['--horizon', '3'], ['--comparison-format', 'latex'], ['--plan'], ['--plan', 'planA', 'planB'], ['--labels', 'full'], ['--extra', 'csv']):
+                with self.subTest(option=option), contextlib.redirect_stderr(io.StringIO()) as error:
+                    self.assertEqual(main(['export', '--output', str(output), *option]), 2)
+                self.assertIn('--format comparison', error.getvalue())
+            self.assertFalse(output.exists())
+
+    def test_scan_record_options_are_rejected_for_comparison(self):
+        for option in (['--kind', 'output'], ['--report-id', 'report-one']):
+            with self.subTest(option=option), contextlib.redirect_stderr(io.StringIO()) as error:
+                self.assertEqual(main(['export', '--format', 'comparison', '--output', 'unused', *option]), 2)
+            self.assertIn('不支持', error.getvalue())
+
+    def test_detail_exports_do_not_load_comparison_library(self):
+        formats = ['csv'] + (['xlsx'] if importlib.util.find_spec('openpyxl') else [])
+        with tempfile.TemporaryDirectory() as folder:
+            for fmt in formats:
+                output = Path(folder) / ('details.xlsx' if fmt == 'xlsx' else 'details')
+                with self.subTest(fmt=fmt), \
+                     mock.patch('deepsink.task_store.is_legacy', return_value=False), \
+                     mock.patch('deepsink.task_store.select_tasks', return_value=sample()), \
+                     mock.patch('deepsink.plan_store.select_plans', return_value=[]), \
+                     mock.patch('deepsink.comparison._library', side_effect=AssertionError('不应加载结果库')), \
+                     contextlib.redirect_stdout(io.StringIO()) as stream:
+                    self.assertEqual(main(['export', '--db', 'unused.db', '--format', fmt,
+                                           '--output', str(output)]), 0)
+                self.assertEqual(json.loads(stream.getvalue())['rows'], dict(tasks=2, runs=2, metrics=3, plans=0, plan_tasks=0))
+                if fmt == 'csv':
+                    self.assertEqual({path.name for path in output.iterdir()},
+                                     {'tasks.csv', 'runs.csv', 'metrics.csv', 'plans.csv', 'plan_tasks.csv'})
+                else:
+                    from openpyxl import load_workbook
+                    with output.open('rb') as source:
+                        workbook = load_workbook(source)
+                        try:
+                            self.assertEqual(workbook.sheetnames, ['tasks', 'runs', 'metrics', 'plans', 'plan_tasks'])
+                        finally:
+                            workbook.close()
+
+
+class CoverageTests(unittest.TestCase):
+    def test_plan_coverage_counts_admitted_tasks_and_shared_baselines(self):
+        tasks = sample()
+        plans = [dict(plan_id='a', task_ids=['task-one', 'task-two']), dict(plan_id='b', task_ids=['task-one']), dict(plan_id='empty', task_ids=[]), dict(plan_id='stale', task_ids=['missing-task'])]
+        self.assertEqual([(item['plan_id'], item['covered'], item['tasks']) for item in plan_coverage(tasks, plans, horizon=3)], [('a', 1, 2), ('b', 1, 1), ('empty', 0, 0), ('stale', 0, 0)])
+        self.assertEqual([(item['covered'], item['tasks']) for item in plan_coverage(tasks, plans, servers=['new'])], [(1, 2), (0, 1), (0, 0), (0, 0)])
+        self.assertEqual([item['covered'] for item in plan_coverage(tasks, plans, horizon=3, servers=['new'])], [0, 0, 0, 0])
+
+    def test_admission_category_matches_each_reason(self):
+        tasks = sample()
+        tasks[0]['runs'][0]['metrics']['overall'].pop('RMSE')
+        tasks[1]['runs'][0]['metrics'] = {}
+        values, problem = admission(tasks[0], tasks[0]['runs'][0], 'overall')
+        self.assertIsNone(values)
+        self.assertEqual(problem['category'], 'missing_metrics')
+        self.assertIn('不完整', problem['reason'])
+        self.assertEqual(admission(tasks[1], tasks[1]['runs'][0], 'overall'), (None, dict(category='missing_metrics', reason='没有 overall 指标')))
+        self.assertEqual(admission(dict(task_id='x', model=None, dataset='SD', runs=[]), {}, 'overall'), (None, dict(category='missing_metadata', reason='缺少数据集或模型名称')))
+        self.assertEqual(admission(tasks[0], tasks[0]['runs'][0], 'horizon_3'), ((1.5, 10.0, 3.5), None))
+
+
+@unittest.skipUnless(importlib.util.find_spec('llm_tfp'), '当前环境未安装可选 llm_tfp 库')
+class LibraryIntegrationTests(unittest.TestCase):
+    def setUp(self):
+        self.temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temporary.cleanup)
+        self.output = Path(self.temporary.name) / 'report'
+        self.legacy = mock.patch('deepsink.task_store.is_legacy', return_value=False)
+        self.select = mock.patch('deepsink.task_store.select_tasks', return_value=sample())
+        self.legacy.start()
+        self.select.start()
+        plans = mock.patch('deepsink.plan_store.select_plans', return_value=[])
+        plans.start()
+        self.addCleanup(plans.stop)
+        self.addCleanup(self.legacy.stop)
+        self.addCleanup(self.select.stop)
+
+    def test_units_scopes_unknown_fields_and_run_identity(self):
+        results, sources, skipped = build_results(sample())
+        self.assertEqual([r.evaluateResult.mape for r in results], [12.5, 25.0])
+        self.assertEqual(len(set(r.model for r in results)), 2)
+        self.assertEqual(len(results.dataset_view(['SD'])), 2)
+        self.assertEqual([r.inLen for r in results], [12, -1])
+        self.assertTrue(all(r.split == '' for r in results))
+        self.assertEqual(sources[0]['result_path'], 'checkpoints/a/test_metrics.json')
+        self.assertEqual(skipped, [])
+        step, _, skipped = build_results(sample(), horizon=3)
+        self.assertEqual(len(step), 1)
+        self.assertEqual(next(iter(step)).evaluateResult.mape, 10.0)
+        self.assertEqual(len(skipped), 1)
+        old, _, skipped = build_results(sample(), servers=['old'])
+        self.assertEqual(len(old), 1)
+        self.assertTrue(all(s.get('run_id') != 'run_two' for s in skipped))
+
+    def test_skipped_pending_and_sources_keep_category_status_and_fields(self):
+        tasks = sample()
+        tasks[0]['runs'][0]['audit_meta'] = None
+        tasks[1]['runs'][0]['status'] = 'output_ambiguous'
+        tasks.append(dict(task_id='task-empty', name='等待采样', model='V3', dataset='SD', seed=42, status='defined', runs=[]))
+        _, sources, skipped = build_results(tasks)
+        self.assertEqual([(item['category'], item.get('status')) for item in skipped], [('no_runs', None)])
+        self.assertEqual([source['audit_state'] for source in sources], ['missing', 'passed'])
+        for key in ('seed', 'server_id', 'input_len', 'output_len', 'audit_meta', 'audit_state', 'status'):
+            self.assertIn(key, sources[1])
+        pending = pending_items(sources, skipped)
+        self.assertEqual([(item.get('run_id'), item['category'], item.get('status')) for item in pending], [(None, 'no_runs', None), ('run_one', 'missing_audit', 'completed'), ('run_two', 'output_ambiguous', 'output_ambiguous')])
+        self.assertIn('归属', pending[2]['reason'])
+
+    def test_api_and_cli_share_runs_coverage_skips_and_pending(self):
+        from deepsink.web.service import comparison_data
+        tasks = sample()
+        tasks[1]['runs'][0]['audit_meta'] = None
+        tasks[0]['runs'][0]['status'] = 'output_ambiguous'
+        plans = [dict(plan_id='planA', title='尺度对照', task_ids=['task-one']), dict(plan_id='planB', title='可靠性对照', task_ids=['task-one', 'task-two'])]
+        with mock.patch('deepsink.task_store.select_tasks', return_value=tasks), mock.patch('deepsink.plan_store.select_plans', return_value=plans):
+            api = comparison_data('unused.db', {'plan': ['planA', 'planB'], 'horizon': ['3']})
+            receipt = export_results('unused.db', self.output, 'xlsx', horizon=3, plans=['planA', 'planB'], extras=['json'])
+        report = json.loads((self.output / 'sources.json').read_text(encoding='utf-8'))
+        self.assertEqual(sorted({source['run_id'] for row in api['rows'] for items in row['sources'].values() for source in items}), sorted({row['run_id'] for row in report['rows']}))
+        self.assertEqual([(item['plan_id'], item['covered'], item['tasks']) for item in api['coverage']], [(item['plan_id'], item['coverage']['covered'], item['coverage']['tasks']) for item in report['plans']])
+        self.assertEqual([(p['plan_id'], p['coverage']['covered'], p['coverage']['tasks']) for p in receipt['plans']], [('planA', 1, 1), ('planB', 1, 2)])
+        self.assertEqual([(item['category'], item['reason']) for item in api['skipped']], [(item['category'], item['reason']) for item in report['skipped']])
+        self.assertEqual([(item['category'], item['reason']) for item in api['pending']], [(item['category'], item['reason']) for item in report['pending']])
+        self.assertEqual(api['scope'], report['scope'])
+        source = api['rows'][0]['sources']['SD'][0]
+        self.assertEqual((source['seed'], source['server_id'], source['input_len'], source['output_len'], source['status'], source['audit_state']), (42, 'old', 12, 12, 'output_ambiguous', 'passed'))
+
+    def test_all_mode_merges_plans_and_matches_merged_export_cells(self):
+        """总表接口与合并 Excel 在同一筛选下逐单元格一致，并保留共享运行的所属计划。"""
+        from openpyxl import load_workbook
+        from deepsink.web.service import comparison_data
+        tasks = sample()
+        tasks.append(dict(task_id='task-three', name='缺指标', model='V3', dataset='SD', seed=42, status='completed', condition='no_smoother', runs=[dict(run_id='run_three', server_id='new', metrics={}, input_len=12, output_len=12, status='completed', audit_meta={'passed': True}, resumed_from=None)]))
+        plans = [dict(plan_id='A', title='主对比', task_ids=['task-one', 'task-two']), dict(plan_id='B', title='可靠性', task_ids=['task-one', 'task-three'])]
+        for horizon in (-1, 3):
+            with self.subTest(horizon=horizon):
+                with mock.patch('deepsink.task_store.select_tasks', return_value=tasks), mock.patch('deepsink.plan_store.select_plans', return_value=plans):
+                    api = comparison_data('unused.db', {'mode': ['all'], 'horizon': [str(horizon)]})
+                output = self.output.parent / ('all-' + str(horizon))
+                with mock.patch('deepsink.task_store.select_tasks', return_value=tasks), mock.patch('deepsink.plan_store.select_plans', return_value=plans):
+                    export_results('unused.db', output, 'xlsx', horizon=horizon, plans=['0'], single_sheet=True, extras=['json'])
+                report = json.loads((output / 'sources.json').read_text(encoding='utf-8'))
+                self.assertEqual(api['scope'], 'overall' if horizon == -1 else 'horizon_3')
+                self.assertEqual([(item['category'], item['reason']) for item in api['skipped']], [(item['category'], item['reason']) for item in report['skipped']])
+                self.assertEqual(sorted({source['run_id'] for row in api['rows'] for items in row['sources'].values() for source in items}), sorted({row['run_id'] for row in report['rows']}))
+                shared = next(source for row in api['rows'] for items in row['sources'].values() for source in items if source['run_id'] == 'run_one')
+                self.assertEqual(shared['plan_ids'], ['A', 'B'])
+                book = load_workbook(output / 'comparison_merged.xlsx')
+                self.addCleanup(book.close)
+                sheet = book.active
+                labels = list(api['rows'][0]['label'])
+                for index, name in enumerate(labels, start=1):
+                    self.assertEqual(sheet.cell(1, index).value, name)
+                dataset = None
+                for index in range(1, sheet.max_column + 1):
+                    dataset = sheet.cell(1, index).value or dataset
+                    if index > len(labels) and index <= len(labels) + len(api['columns']):
+                        self.assertEqual([dataset, sheet.cell(2, index).value], api['columns'][index - len(labels) - 1])
+                for offset, row in enumerate(api['rows']):
+                    self.assertEqual(sheet.cell(3 + offset, 1).value, row['label']['Model'])
+                    for index, value in enumerate(row['values']):
+                        cell = sheet.cell(3 + offset, len(labels) + 1 + index)
+                        if value is None:
+                            self.assertIsNone(cell.value)
+                        else:
+                            self.assertAlmostEqual(cell.value, value, places=9)
+                row_one = next(row for row in api['rows'] if any(source['run_id'] == 'run_one' for items in row['sources'].values() for source in items))
+                mape = row_one['values'][api['columns'].index(['SD', 'MAPE'])]
+                self.assertAlmostEqual(mape, 12.5 if horizon == -1 else 10.0)
+
+    def test_all_mode_aggregates_declared_repeat_groups_with_mean_sd_and_n(self):
+        """合并总表按计划声明的重复种子组给均值、SD 与 n，未声明时保持逐运行展开。"""
+        from deepsink.web.service import comparison_data
+        tasks = sample()
+        tasks[1]['seed'] = 43
+        tasks[1]['runs'][0].update(server_id='old', input_len=12, output_len=12)
+        body = '```comparison\n' + json.dumps({'summary_seeds': [42, 43]}) + '\n```'
+        plans = [dict(plan_id='A', title='主对比', body=body, task_ids=['task-one', 'task-two'])]
+        with mock.patch('deepsink.task_store.select_tasks', return_value=tasks), mock.patch('deepsink.plan_store.select_plans', return_value=plans):
+            api = comparison_data('unused.db', {'mode': ['all']})
+            self.assertEqual(len(api['rows']), 1)
+            values = dict(zip(map(tuple, api['columns']), api['rows'][0]['values']))
+            self.assertEqual(len(api['rows'][0]['sources']['SD']), 2)
+            self.assertAlmostEqual(values[('SD', 'MAE')], 4.5)
+            self.assertAlmostEqual(values[('SD', 'MAE SD')], 8 ** 0.5)
+            self.assertEqual(values[('SD', 'n')], 2)
+            plain = comparison_data('unused.db', {'mode': ['all'], 'plans': ['A']})
+            self.assertEqual(len(plain['rows']), 1)
+            plans[0]['body'] = ''
+            expanded = comparison_data('unused.db', {'mode': ['all']})
+            self.assertEqual(len(expanded['rows']), 2)
+            self.assertNotIn(['SD', 'n'], expanded['columns'])
+
+    def test_export_download_generates_each_format_under_page_filters(self):
+        """页面下载在服务端生成产物，文件名与内容跟随模式、格式与预测步。"""
+        from deepsink.web.service import export_download
+        plans = [dict(plan_id='A', title='主对比', task_ids=['task-one']), dict(plan_id='B', title='可靠性', task_ids=['task-one', 'task-two'])]
+        types = {'plan': ('xlsx', '.xlsx', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'), 'merged': ('xlsx', '.xlsx', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'), 'csv': ('csv', '.csv', 'text/csv; charset=utf-8'), 'json': ('csv', '.json', 'application/json; charset=utf-8'), 'latex': ('latex', '.tex', 'text/x-tex; charset=utf-8')}
+        with mock.patch('deepsink.plan_store.select_plans', return_value=plans):
+            for fmt, (kind, suffix, media) in types.items():
+                with self.subTest(fmt=fmt):
+                    name, content_type, payload = export_download('unused.db', {'mode': ['all'], 'format': [fmt], 'horizon': ['3']})
+                    self.assertTrue(name.endswith(suffix))
+                    self.assertIn('all-plans', name)
+                    self.assertIn('horizon-3', name)
+                    self.assertEqual(content_type, media)
+                    self.assertTrue(payload)
+            name, _, payload = export_download('unused.db', {'mode': ['plan'], 'plan': ['B'], 'format': ['plan']})
+            self.assertEqual(name, 'plan-B-overall.xlsx')
+            self.assertTrue(payload)
+            for params, reason in [({'mode': ['all'], 'format': ['docx']}, '导出格式'), ({'mode': ['plan'], 'format': ['plan']}, '选择计划'), ({'mode': ['sheet'], 'format': ['csv']}, '导出模式')]:
+                with self.subTest(params=params), self.assertRaisesRegex(ValueError, reason):
+                    export_download('unused.db', params)
+
+    def test_partial_nonfinite_and_invalid_scopes_are_not_silently_compared(self):
+        tasks = sample()
+        tasks[0]['runs'][0]['metrics']['overall']['MAPE'] = float('inf')
+        del tasks[1]['runs'][0]['metrics']['overall']['RMSE']
+        results, _, skipped = build_results(tasks)
+        self.assertEqual(len(results), 0)
+        self.assertEqual(len(skipped), 2)
+        for horizon in (0, -2, True, '3'):
+            with self.assertRaises(ValueError):
+                build_results(tasks, horizon=horizon)
+
+    def test_csv_roundtrip_and_source_receipt(self):
+        from llm_tfp import Results
+        result = export_results('unused.db', self.output, extras=['json'])
+        self.assertEqual(result['extras'], ['json'])
+        restored = Results.from_csv(self.output / 'results.csv', keep_default_na=False)
+        self.assertEqual(len(restored), 2)
+        self.assertEqual([r.evaluateResult.mape for r in restored], [12.5, 25.0])
+        self.assertEqual([r.horizon for r in restored], [-1, -1])
+        report = json.loads((self.output / 'sources.json').read_text(encoding='utf-8'))
+        self.assertEqual(report['mape_unit'], 'percent')
+        self.assertEqual(report['rows'][1]['run_id'], 'run_two')
+        self.assertEqual(result['rows'], 2)
+        before = (self.output / 'results.csv').read_bytes()
+        with self.assertRaises(ValueError):
+            export_results('unused.db', self.output)
+        self.assertEqual((self.output / 'results.csv').read_bytes(), before)
+
+    def test_latex_and_excel_use_library_and_keep_all_runs(self):
+        export_results('unused.db', self.output, 'latex')
+        text = (self.output / 'comparison.tex').read_text(encoding='utf-8')
+        self.assertIn(r'run\_one', text)
+        self.assertIn(r'run\_two', text)
+        from openpyxl import load_workbook
+        excel_output = self.output.parent / 'excel'
+        export_results('unused.db', excel_output, 'xlsx')
+        book = load_workbook(excel_output / 'comparison.xlsx')
+        self.addCleanup(book.close)
+        self.assertEqual(book.active.max_row, 4)
+        self.assertEqual(book.active.cell(3, 1).data_type, 's')
+
+    def test_failures_do_not_publish_partial_export(self):
+        with mock.patch('llm_tfp.pdDataFrame2excel', side_effect=RuntimeError('writer failed')):
+            with self.assertRaisesRegex(RuntimeError, 'writer failed'):
+                export_results('unused.db', self.output, 'xlsx')
+        self.assertFalse(self.output.exists())
+        self.assertEqual(list(self.output.parent.iterdir()), [])
+
+    def test_export_comparison_defaults_to_excel_and_preserves_filters(self):
+        with contextlib.redirect_stdout(io.StringIO()) as stream:
+            code = main(['export', '--format', 'comparison', '--db', 'unused.db',
+                         '--dataset', 'SD', '--seed', '42', '--server', 'old', '--model', 'V3',
+                         '--repo', str(self.output.parent), '--output', str(self.output)])
+        self.assertEqual(code, 0)
+        receipt = json.loads(stream.getvalue())
+        self.assertEqual((receipt['format'], receipt['comparison_format'], receipt['rows']), ('comparison', 'xlsx', 1))
+        self.assertEqual(receipt['extras'], [])
+        self.assertEqual({path.name for path in self.output.iterdir()}, {'comparison.xlsx'})
+        from deepsink import task_store
+        task_store.select_tasks.assert_called_once_with(Path('unused.db'), ['old'], ['SD'], [42], ['V3'],
+                                                       root=self.output.parent)
+
+    def test_export_comparison_supports_explicit_scope_and_text_formats(self):
+        for fmt, files in [('csv', {'results.csv', 'sources.json'}),
+                           ('latex', {'comparison.tex', 'sources.json'})]:
+            output = self.output.parent / fmt
+            with self.subTest(fmt=fmt), contextlib.redirect_stdout(io.StringIO()) as stream:
+                code = main(['export', '--format', 'comparison', '--comparison-format', fmt,
+                             '--horizon', '3', '--extra', 'json', '--db', 'unused.db', '--output', str(output)])
+            self.assertEqual(code, 0)
+            receipt = json.loads(stream.getvalue())
+            self.assertEqual((receipt['comparison_format'], receipt['extras']), (fmt, ['json']))
+            self.assertEqual({path.name for path in output.iterdir()}, files)
+            report = json.loads((output / 'sources.json').read_text(encoding='utf-8'))
+            self.assertEqual(report['scope'], 'horizon_3')
+            self.assertEqual(len(report['rows']), 1)
+
+    def test_extra_selects_sources_and_rejects_unknown_names(self):
+        with contextlib.redirect_stdout(io.StringIO()) as stream:
+            code = main(['export', '--format', 'comparison', '--extra', 'json', 'csv',
+                         '--db', 'unused.db', '--output', str(self.output)])
+        self.assertEqual(code, 0)
+        self.assertEqual(json.loads(stream.getvalue())['extras'], ['json', 'csv'])
+        self.assertEqual({path.name for path in self.output.iterdir()}, {'comparison.xlsx', 'results.csv', 'sources.json'})
+        with self.assertRaisesRegex(ValueError, 'extras 仅支持 csv 或 json'):
+            export_results('unused.db', self.output.parent / 'invalid', 'xlsx', extras=['yaml'])
+
+    def test_default_output_refreshes_flat_files_in_shared_exports(self):
+        exports = self.output.parent / 'exports'
+        exports.mkdir()
+        (exports / 'tasks.csv').write_bytes(b'tasks')
+        with mock.patch('deepsink.comparison.DEFAULT_EXPORTS', exports), contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(main(['export', '--format', 'comparison', '--db', 'unused.db', '--extra', 'csv', 'json']), 0)
+            self.assertEqual(main(['export', '--format', 'comparison', '--db', 'unused.db', '--horizon', '3']), 0)
+        self.assertEqual({p.name for p in exports.iterdir()}, {'tasks.csv', 'comparison.xlsx', 'results.csv', 'sources.json'})
+        self.assertEqual((exports / 'tasks.csv').read_bytes(), b'tasks')
+        from openpyxl import load_workbook
+        with (exports / 'comparison.xlsx').open('rb') as stream:
+            book = load_workbook(stream, read_only=True)
+            try:
+                self.assertEqual(book.active['C3'].value, 1.5)
+            finally:
+                book.close()
+
+    def test_failed_shared_export_restores_previous_report(self):
+        exports = self.output.parent / 'exports'
+        exports.mkdir()
+        (exports / 'comparison.xlsx').write_bytes(b'previous')
+        (exports / 'sources.json').mkdir()
+        with mock.patch('deepsink.comparison.DEFAULT_EXPORTS', exports), self.assertRaises(OSError):
+            export_results('unused.db', exports, 'xlsx', extras=['csv', 'json'])
+        self.assertEqual((exports / 'comparison.xlsx').read_bytes(), b'previous')
+        self.assertEqual({p.name for p in exports.iterdir()}, {'comparison.xlsx', 'sources.json'})
+
+    def test_legacy_scan_database_cannot_be_compared(self):
+        from deepsink import task_store
+        task_store.is_legacy.return_value = True
+        with contextlib.redirect_stderr(io.StringIO()) as error:
+            code = main(['export', '--format', 'comparison', '--db', 'unused.db', '--output', str(self.output)])
+        self.assertEqual(code, 2)
+        self.assertIn('迁移', error.getvalue())
+        task_store.select_tasks.assert_not_called()
+        self.assertFalse(self.output.exists())
+
+    def test_plan_export_has_one_sheet_each_and_reuses_shared_baseline(self):
+        plans = [dict(plan_id='planA', title='尺度对照', task_ids=['task-one']), dict(plan_id='planB', title='可靠性对照', task_ids=['task-one', 'task-two'])]
+        with mock.patch('deepsink.plan_store.select_plans', return_value=plans), contextlib.redirect_stdout(io.StringIO()) as stream:
+            code = main(['export', '--format', 'comparison', '--plan', 'planB', 'planA', 'planB', '--extra', 'json', '--db', 'unused.db', '--output', str(self.output)])
+        self.assertEqual(code, 0)
+        receipt = json.loads(stream.getvalue())
+        self.assertEqual(receipt['rows'], 2)
+        self.assertEqual([(p['plan_id'], p['rows']) for p in receipt['plans']], [('planB', 2), ('planA', 1)])
+        from openpyxl import load_workbook
+        book = load_workbook(self.output / 'comparison.xlsx')
+        self.addCleanup(book.close)
+        self.assertEqual(book.sheetnames, ['planB', 'planA'])
+        for name, count in [('planB', 2), ('planA', 1)]:
+            sheet = book[name]
+            self.assertEqual(sheet.max_row, 2 + count)
+            self.assertEqual(sheet.freeze_panes, 'E3' if name == 'planB' else 'C3')
+            self.assertTrue(sheet['C1' if name == 'planA' else 'E1'].font.bold)
+            self.assertEqual(sheet['C3' if name == 'planA' else 'E3'].number_format, '0.000')
+        self.assertEqual(book['planA']['A3'].value, 'V3')
+        self.assertIn('run_one', book['planA']['C3'].comment.text)
+        self.assertEqual(book['planA']['C3'].value, 2.5)
+        self.assertEqual(book['planA']['D3'].value, 12.5)
+        report = json.loads((self.output / 'sources.json').read_text(encoding='utf-8'))
+        self.assertEqual([p['plan_id'] for p in report['plans']], ['planB', 'planA'])
+        self.assertEqual(report['plans'][1]['rows'][0]['run_id'], 'run_one')
+        self.assertEqual(len(report['rows']), 2)
+        self.assertEqual({p.name for p in self.output.iterdir()}, {'comparison.xlsx', 'sources.json'})
+
+    def test_excel_defaults_to_same_plan_sheets_as_bare_plan_flag(self):
+        plans = [dict(plan_id='planA', title='尺度对照', task_ids=['task-one']), dict(plan_id='planB', title='可靠性对照', task_ids=['task-two'])]
+        bare = self.output.parent / 'bare'
+        with mock.patch('deepsink.plan_store.select_plans', return_value=plans), contextlib.redirect_stdout(io.StringIO()) as stream:
+            code = main(['export', '--format', 'comparison', '--plan', '--db', 'unused.db', '--output', str(bare)])
+        self.assertEqual(code, 0)
+        self.assertEqual([p['plan_id'] for p in json.loads(stream.getvalue())['plans']], ['planA', 'planB'])
+        omitted = self.output.parent / 'omitted'
+        with mock.patch('deepsink.plan_store.select_plans', return_value=plans), contextlib.redirect_stdout(io.StringIO()) as stream:
+            code = main(['export', '--format', 'comparison', '--db', 'unused.db', '--output', str(omitted)])
+        self.assertEqual(code, 0)
+        self.assertEqual([p['plan_id'] for p in json.loads(stream.getvalue())['plans']], ['planA', 'planB'])
+
+    def test_single_sheet_unifies_shared_runs_and_tracks_plan_per_dataset(self):
+        from openpyxl import load_workbook
+        tasks = sample()
+        tasks[1]['dataset'] = 'PEMS08'
+        other = copy.deepcopy(tasks[1])
+        other['task_id'] = 'task-perf'
+        other['runs'][0]['run_id'] = 'run_perf'
+        plans = [dict(plan_id='a', title='主对比', task_ids=['task-one', 'task-two']), dict(plan_id='b', title='消融', task_ids=['task-one']), dict(plan_id='perf', title='性能', task_ids=['task-perf'], include_in_comparison=False)]
+        with mock.patch('deepsink.task_store.select_tasks', return_value=[*tasks, other]), mock.patch('deepsink.plan_store.select_plans', return_value=plans), contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(main(['export', '--format', 'comparison', '--single-sheet', '--db', 'unused.db', '--output', str(self.output), '--extra', 'json']), 0)
+        book = load_workbook(self.output / 'comparison_merged.xlsx')
+        self.addCleanup(book.close)
+        self.assertEqual(book.sheetnames, ['comparison'])
+        sheet = book.active
+        self.assertEqual(sheet.max_row, 3)
+        self.assertEqual((sheet['I1'].value, sheet['I3'].value), ('Plan', 'a\nb'))
+        self.assertIn('run_one', sheet['C3'].comment.text)
+        self.assertIn('Plan: a, b', sheet['C3'].comment.text)
+        self.assertEqual((sheet['C3'].value, sheet['F3'].value), (2.5, 6.5))
+        self.assertTrue(sheet['F3'].comment.text.endswith('Plan: a'))
+        metadata = json.loads((self.output / 'sources.json').read_text(encoding='utf-8'))
+        self.assertEqual([p['sheet_name'] for p in metadata['plans']], ['comparison', 'comparison'])
+        self.assertEqual(len(metadata['rows']), 2)
+
+    def test_single_sheet_preserves_plan_factors_and_same_seed_servers(self):
+        from openpyxl import load_workbook
+        plans = [dict(plan_id='a', title='计划', body='```comparison\n{"factors":{"LR":{"task-one":0.1,"task-two":0.1}}, "summary_seeds":[42,43]}\n```', task_ids=['task-one', 'task-two'])]
+        with mock.patch('deepsink.plan_store.select_plans', return_value=plans):
+            export_results('unused.db', self.output, 'xlsx', plans=['a'], single_sheet=True)
+        book = load_workbook(self.output / 'comparison_merged.xlsx')
+        self.addCleanup(book.close)
+        sheet = book.active
+        self.assertEqual([c.value for c in sheet[1]][:5], ['Model', 'Condition', 'LR', 'Seed', 'Server'])
+        self.assertEqual({(sheet.cell(i, 3).value, sheet.cell(i, 5).value, sheet.cell(i, 6).value) for i in (3, 4)}, {(0.1, 'old', 2.5), (0.1, 'new', 6.5)})
+
+    def test_all_plans_alias_expands_and_deduplicates(self):
+        plans = [dict(plan_id='planA', title='尺度对照', task_ids=['task-one']), dict(plan_id='planB', title='可靠性对照', task_ids=['task-two'])]
+        with mock.patch('deepsink.plan_store.select_plans', return_value=plans):
+            receipt = export_results('unused.db', self.output, 'xlsx', plans=['0'], extras=['json'])
+        self.assertEqual([p['plan_id'] for p in receipt['plans']], ['planA', 'planB'])
+        from openpyxl import load_workbook
+        book = load_workbook(self.output / 'comparison.xlsx')
+        self.addCleanup(book.close)
+        self.assertEqual(book.sheetnames, ['planA', 'planB'])
+        mixed = self.output.parent / 'mixed'
+        with mock.patch('deepsink.plan_store.select_plans', return_value=plans):
+            receipt = export_results('unused.db', mixed, 'xlsx', plans=['planB', '0'])
+        self.assertEqual([p['plan_id'] for p in receipt['plans']], ['planB', 'planA'])
+
+    def test_plan_filter_excludes_unlinked_tasks_and_reports_unknown_id(self):
+        plans = [dict(plan_id='selected', title='只选一个实验', task_ids=['task-one'])]
+        with mock.patch('deepsink.plan_store.select_plans', return_value=plans):
+            receipt = export_results('unused.db', self.output, 'xlsx', plans=['selected'], servers=['old'], horizon=3, extras=['json'])
+        self.assertEqual(receipt['rows'], 1)
+        report = json.loads((self.output / 'sources.json').read_text(encoding='utf-8'))
+        self.assertEqual(report['scope'], 'horizon_3')
+        self.assertEqual(report['plans'][0]['rows'][0]['server_id'], 'old')
+        missing_output = self.output.parent / 'missing'
+        with mock.patch('deepsink.plan_store.select_plans', return_value=plans), contextlib.redirect_stderr(io.StringIO()) as error:
+            self.assertEqual(main(['export', '--format', 'comparison', '--plan', 'selected', 'typo', '--db', 'unused.db', '--output', str(missing_output)]), 2)
+        self.assertIn('计划不存在：typo', error.getvalue())
+        self.assertFalse(missing_output.exists())
+
+    def test_empty_plans_are_omitted_and_missing_metrics_are_explained(self):
+        plans = [dict(plan_id='empty', title='没有任务', task_ids=[]), dict(plan_id='no-h3', title='缺指标', task_ids=['task-two']), dict(plan_id='valid', title='有结果', task_ids=['task-one'])]
+        with mock.patch('deepsink.plan_store.select_plans', return_value=plans):
+            receipt = export_results('unused.db', self.output, 'xlsx', plans=['empty', 'no-h3', 'valid'], horizon=3, extras=['json'])
+        self.assertEqual(receipt['rows'], 1)
+        self.assertEqual([plan['plan_id'] for plan in receipt['plans']], ['valid'])
+        self.assertEqual([plan['plan_id'] for plan in receipt['skipped_plans']], ['empty', 'no-h3'])
+        from openpyxl import load_workbook
+        book = load_workbook(self.output / 'comparison.xlsx')
+        self.addCleanup(book.close)
+        self.assertEqual(book.sheetnames, ['valid'])
+        report = json.loads((self.output / 'sources.json').read_text(encoding='utf-8'))
+        self.assertEqual(report['plans'][1]['skipped'][0]['reason'], '没有 horizon_3 指标')
+        self.assertEqual(report['plans'][0]['skipped'][0]['reason'], '计划没有关联任务')
+
+    def test_export_with_only_empty_plans_does_not_create_placeholder_workbook(self):
+        plans = [dict(plan_id='empty', title='没有任务', task_ids=[]), dict(plan_id='no-h3', title='缺指标', task_ids=['task-two'])]
+        with mock.patch('deepsink.plan_store.select_plans', return_value=plans):
+            with self.assertRaisesRegex(ValueError, '均没有符合筛选条件的完整指标'):
+                export_results('unused.db', self.output, 'xlsx', plans=['empty', 'no-h3'], horizon=3)
+        self.assertFalse(self.output.exists())
+
+    def test_plan_csv_and_latex_apply_same_filter_and_deduplicate_shared_tasks(self):
+        plans = [dict(plan_id='a', title='a', task_ids=['task-one']), dict(plan_id='b', title='b', task_ids=['task-one'])]
+        for fmt in ('csv', 'latex'):
+            output = self.output.parent / fmt
+            with self.subTest(fmt=fmt), mock.patch('deepsink.plan_store.select_plans', return_value=plans):
+                receipt = export_results('unused.db', output, fmt, plans=['a', 'b'], extras=['json'])
+            self.assertEqual(receipt['rows'], 1)
+            report = json.loads((output / 'sources.json').read_text(encoding='utf-8'))
+            self.assertEqual([p['rows'][0]['run_id'] for p in report['plans']], ['run_one', 'run_one'])
+
+    def test_server_filter_with_no_remaining_plan_results_skips_workbook(self):
+        plans = [dict(plan_id='=empty', title='=1+1', task_ids=['task-one'])]
+        with mock.patch('deepsink.plan_store.select_plans', return_value=plans):
+            with self.assertRaisesRegex(ValueError, '均没有符合筛选条件的完整指标'):
+                export_results('unused.db', self.output, 'xlsx', plans=['=empty'], servers=['new'])
+        self.assertFalse(self.output.exists())
+
+    def test_comparison_flag_excludes_only_tasks_exclusive_to_disabled_plans(self):
+        from deepsink.comparison import load_results
+        plans = [dict(plan_id='perf', title='性能', task_ids=['task-one', 'task-two'], include_in_comparison=False), dict(plan_id='acc', title='精度', task_ids=['task-two'], include_in_comparison=True)]
+        with mock.patch('deepsink.plan_store.select_plans', return_value=plans):
+            for selection in ([], ['0'], ['perf', 'acc']):
+                _, rows, _ = load_results('unused.db', plans=selection)
+                self.assertEqual([r['task_id'] for r in rows], ['task-two'])
+            with self.assertRaisesRegex(ValueError, '均未参与'):
+                load_results('unused.db', plans=['perf'])
+            receipt = export_results('unused.db', self.output, 'xlsx', plans=['0'], extras=['csv', 'json'])
+        self.assertEqual([p['plan_id'] for p in receipt['plans']], ['acc'])
+        self.assertEqual(receipt['rows'], 1)
+
+    def test_plan_sheet_names_handle_excel_limits_and_case_insensitive_collisions(self):
+        identities = ['long/' + 'a' * 40, 'long:' + 'a' * 40, 'CASE', 'case', 'History', "'quoted'"]
+        plans = [dict(plan_id=identity, title='计划', task_ids=['task-one']) for identity in identities]
+        with mock.patch('deepsink.plan_store.select_plans', return_value=plans):
+            receipt = export_results('unused.db', self.output, 'xlsx', plans=identities)
+        from openpyxl import load_workbook
+        book = load_workbook(self.output / 'comparison.xlsx')
+        self.addCleanup(book.close)
+        self.assertEqual(len(book.sheetnames), len(identities))
+        self.assertEqual(book.sheetnames, [p['sheet_name'] for p in receipt['plans']])
+        self.assertEqual(len({name.casefold() for name in book.sheetnames}), len(identities))
+        self.assertTrue(all(len(name) <= 31 and '/' not in name and ':' not in name for name in book.sheetnames))
+
+    def test_later_plan_writer_failure_does_not_publish_partial_workbook(self):
+        from llm_tfp import pdDataFrame2excel
+        plans = [dict(plan_id='a', title='a', task_ids=['task-one']), dict(plan_id='b', title='b', task_ids=['task-two'])]
+        calls = []
+        def fail_second(*args, **kwargs):
+            calls.append(kwargs.get('sheet_name'))
+            if len(calls) == 2:
+                raise RuntimeError('第二张表写入失败')
+            return pdDataFrame2excel(*args, **kwargs)
+        with mock.patch('deepsink.plan_store.select_plans', return_value=plans), mock.patch('llm_tfp.pdDataFrame2excel', side_effect=fail_second):
+            with self.assertRaisesRegex(RuntimeError, '第二张表'):
+                export_results('unused.db', self.output, 'xlsx', plans=['a', 'b'])
+        self.assertFalse(self.output.exists())
+        self.assertEqual(list(self.output.parent.iterdir()), [])
+
+    def test_compact_duplicate_labels_keep_each_run_and_original_csv(self):
+        tasks = sample()
+        tasks[1]['runs'][0].update(server_id='old', input_len=12)
+        with mock.patch('deepsink.task_store.select_tasks', return_value=tasks):
+            export_results('unused.db', self.output, 'xlsx', extras=['csv'])
+        from openpyxl import load_workbook
+        from llm_tfp import Results
+        book = load_workbook(self.output / 'comparison.xlsx')
+        self.addCleanup(book.close)
+        sheet = book.active
+        self.assertEqual([sheet.cell(1, c).value for c in range(1, 6)], ['Model', 'Condition', 'Seed', 'run_id', 'SD'])
+        self.assertEqual([sheet.cell(r, 1).value for r in (3, 4)], ['V3', 'V3'])
+        self.assertEqual([sheet.cell(r, 2).value for r in (3, 4)], ['no_smoother', 'no_smoother'])
+        self.assertEqual({sheet.cell(r, 4).value: sheet.cell(r, 5).value for r in (3, 4)}, {'run_one': 2.5, 'run_two': 6.5})
+        self.assertEqual(sheet['C3'].data_type, 'n')
+        self.assertFalse(sheet['C3'].font.bold)
+        restored = Results.from_csv(self.output / 'results.csv', keep_default_na=False)
+        self.assertEqual(len({result.model for result in restored}), 2)
+        self.assertTrue(all('run_' in result.model for result in restored))
+
+    def test_display_preserves_database_conditions_and_never_infers_from_config_paths(self):
+        from deepsink.comparison_layout import comparison_view
+        results, rows, _ = build_results(sample())
+        rows[0].update(model='FutureModel', condition='去 smoother，去 reliability', seed=None, config_path='checkpoints/A0_gwnet_only/cfg.txt')
+        rows[1].update(model='STMetaRAFTFusionReliabilityV3', condition=None, config_path='checkpoints/STMetaRAFTFusionReliabilityV3_strict_ablation/A7_full_v3/seed_42/cfg.txt')
+        _, labels, _ = comparison_view(results, rows, {}, ())
+        self.assertEqual(list(labels['Model']), ['FutureModel', 'STMetaRAFTFusionReliabilityV3'])
+        self.assertEqual(list(labels['Condition']), ['去 smoother，去 reliability', None])
+        self.assertEqual(labels.iloc[1]['run_id'], 'run_two')
+
+    def test_datasets_share_rows_with_different_metadata_and_preserve_each_source(self):
+        tasks = sample()
+        tasks[1].update(dataset='PEMS08', seed=44)
+        tasks[0]['dataset'] = 'PEMS03'
+        for task in copy.deepcopy(tasks):
+            task.update(condition='三尺度', task_id=task['task_id'] + '-multi')
+            task['runs'][0]['run_id'] += '-multi'
+            tasks.append(task)
+        with mock.patch('deepsink.task_store.select_tasks', return_value=tasks):
+            export_results('unused.db', self.output, 'xlsx')
+        from openpyxl import load_workbook
+        with (self.output / 'comparison.xlsx').open('rb') as source:
+            book = load_workbook(source)
+        self.addCleanup(book.close)
+        sheet = book.active
+        self.assertEqual(sheet.max_row, 4)
+        self.assertEqual([sheet[c].value for c in ('C1', 'F1')], ['PEMS03', 'PEMS08'])
+        for index, suffix in ((3, ''), (4, '-multi')):
+            self.assertEqual([cell.value for cell in sheet[index][2:]], [2.5, 12.5, 4.5, 6.5, 25, 8.5])
+            self.assertIn('run_one' + suffix + ' | seed=42 | old', sheet.cell(index, 3).comment.text)
+            self.assertIn('run_two' + suffix + ' | seed=44 | new', sheet.cell(index, 6).comment.text)
+
+    def test_plan_rules_split_by_factor_and_aggregate_only_declared_repeats(self):
+        from openpyxl import load_workbook
+        tasks = sample()
+        tasks[1]['seed'] = 44
+        tasks[1]['runs'][0].update(server_id='old', input_len=12)
+        tasks.append(copy.deepcopy(tasks[0]))
+        rules = {'raw': {}, 'summary': {'summary_seeds': [42, 44]}, 'unpaired': {'summary_seeds': [42, 43, 44]}, 'by-lr': {'factors': {'LR': {'task-one': 0.1, 'task-two': 0.2}}, 'summary_seeds': [42, 44]}}
+        plans = [dict(plan_id=name, title=name, task_ids=['task-one', 'task-two'], body='```comparison\n' + json.dumps(rule) + '\n```') for name, rule in rules.items()]
+        with mock.patch('deepsink.plan_store.select_plans', return_value=plans), mock.patch('deepsink.task_store.select_tasks', return_value=tasks):
+            receipt = export_results('unused.db', self.output, 'xlsx', plans=['0'])
+        self.assertEqual(receipt['rows'], 2)
+        book = load_workbook(self.output / 'comparison.xlsx')
+        self.addCleanup(book.close)
+        self.assertEqual([book['raw'][c].value for c in ('C3', 'C4')], [42, 44])
+        self.assertEqual(book['unpaired'].max_row, 4)
+        self.assertEqual(book['by-lr'].max_row, 4)
+        self.assertEqual([book['by-lr'][c].value for c in ('C3', 'C4')], [0.1, 0.2])
+        summary = book['summary']
+        stats = {summary.cell(2, cell.column).value: cell for cell in summary[3] if summary.cell(2, cell.column).value}
+        self.assertEqual((summary.max_row, stats['MAE'].value, stats['n'].value), (3, 4.5, 2))
+        self.assertAlmostEqual(stats['MAE SD'].value, 8 ** 0.5)
+        self.assertIn('run_one', stats['MAE'].comment.text)
+        self.assertIn('run_two', stats['MAE'].comment.text)
+
+    def test_full_labels_preserve_legacy_excel_layout(self):
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(main(['export', '--format', 'comparison', '--labels', 'full', '--db', 'unused.db', '--output', str(self.output)]), 0)
+        from openpyxl import load_workbook
+        book = load_workbook(self.output / 'comparison.xlsx')
+        self.addCleanup(book.close)
+        self.assertEqual(book.active['A1'].value, 'model')
+        self.assertIn('run_', book.active['A3'].value)
+        self.assertEqual(book.active.freeze_panes, 'B3')
+
+    def test_explicit_labels_cannot_silently_affect_text_exports(self):
+        with contextlib.redirect_stderr(io.StringIO()) as error:
+            self.assertEqual(main(['export', '--format', 'comparison', '--comparison-format', 'csv', '--labels', 'compact', '--db', 'unused.db', '--output', str(self.output)]), 2)
+        self.assertIn('Excel', error.getvalue())
+        self.assertFalse(self.output.exists())
+
+    def test_old_library_has_upgrade_hint_and_no_partial_output(self):
+        def old_writer(frame, output, sheet_name='baselines'):
+            raise AssertionError('应在未知关键字参数处失败')
+        with mock.patch('llm_tfp.pdDataFrame2excel', side_effect=old_writer), self.assertRaisesRegex(ValueError, 'llm_tfp.*更新'):
+            export_results('unused.db', self.output, 'xlsx')
+        self.assertFalse(self.output.exists())
+
+
+class SingleSheetRuleTests(unittest.TestCase):
+    def test_conflicting_seed_declarations_keep_runs_expanded(self):
+        """多个计划对重复组的声明不一致时不跨声明混算，保留逐运行展开。"""
+        from deepsink.comparison_layout import single_sheet_rules
+
+        def group(plan_id, seeds):
+            body = '' if seeds is None else '```comparison\n' + json.dumps({'summary_seeds': seeds}) + '\n```'
+            return dict(plan_id=plan_id, body=body, rows=[dict(run_id='run-' + plan_id, task_id='task-one', seed=42, server_id='old', input_len=12, output_len=12)])
+
+        self.assertEqual(single_sheet_rules([group('a', [42, 43]), group('b', [42, 44])]), ({}, ()))
+        factors, seeds = single_sheet_rules([group('a', [42, 43]), group('b', None)])
+        self.assertEqual((factors, seeds), ({}, (42, 43)))
+
+
+def custom_sample():
+    """三条同 seed 运行、缺一侧 horizon、同 seed 多条与未知窗口的自选样例。"""
+    def task(task_id, seed, run_id, server, metrics=None):
+        return dict(task_id=task_id, name=task_id, model='V3', dataset='SD', seed=seed, status='completed', condition='full', runs=[dict(run_id=run_id, server_id=server, metrics={'overall': {'MAE': 2.0, 'MAPE': 0.1, 'RMSE': 3.0}, 'horizon_3': {'MAE': 1.0, 'MAPE': 0.05, 'RMSE': 2.0}} if metrics is None else metrics, input_len=12, output_len=12, status='completed', audit_meta={'passed': True}, resumed_from=None)])
+    return [task('base', 42, 'run-base', 'old'), task('seed43', 43, 'run-43', 'old'), task('seed42b', 42, 'run-42b', 'new'), task('half', 42, 'run-half', 'old', metrics={'overall': {'MAE': 4.0, 'MAPE': 0.2, 'RMSE': 5.0}}), task('empty', 42, 'run-none', 'old', metrics={}), task('unknown', None, 'run-unknown', 'old')]
+
+
+class CustomComparisonTests(unittest.TestCase):
+    def test_same_seed_pairs_and_mismatch_is_reported_not_silent(self):
+        """同 seed 候选与基准配对；seed 不一致或未知时只列数值并明确说明原因。"""
+        from deepsink.comparison import custom_comparison
+        data = custom_comparison(custom_sample(), runs=['run-base', 'run-43', 'run-42b', 'run-half', 'run-unknown'], base='run-base')
+        self.assertEqual(data['scopes'], ['overall', 'horizon_3'])
+        self.assertEqual(data['mape_unit'], 'percent')
+        rows = {row['run_id']: row for row in data['runs']}
+        self.assertTrue(rows['run-base']['baseline'])
+        self.assertFalse(rows['run-43']['paired'])
+        self.assertIn('seed 不一致：候选 43，基准 42', rows['run-43']['pair_reason'])
+        self.assertIsNone(rows['run-43']['deltas']['overall'])
+        self.assertTrue(rows['run-42b']['paired'])
+        self.assertTrue(rows['run-42b']['duplicate_seed'])
+        self.assertEqual(rows['run-42b']['deltas']['overall'], {'MAE': 0.0, 'MAPE': 0.0, 'RMSE': 0.0})
+        self.assertFalse(rows['run-unknown']['paired'])
+        self.assertIn('seed 未知', rows['run-unknown']['pair_reason'])
+        self.assertEqual(rows['run-base']['deltas']['overall'], None)
+
+    def test_missing_side_unknown_window_and_missing_runs_are_explained(self):
+        """基准或候选缺某个 horizon 时差值留空并给出原因；窗口未知照常展示；库外运行单列。"""
+        from deepsink.comparison import custom_comparison
+        tasks = custom_sample()
+        tasks[0]['runs'][0]['input_len'] = None
+        data = custom_comparison(tasks, runs=['run-base', 'run-half', 'run-none', 'ghost'], base='run-base')
+        rows = {row['run_id']: row for row in data['runs']}
+        self.assertEqual([item['run_id'] for item in data['missing']], ['ghost'])
+        self.assertIsNone(rows['run-base']['input_len'])
+        self.assertIsNone(rows['run-half']['values']['horizon_3'])
+        self.assertEqual(rows['run-half']['reasons']['horizon_3'], '没有 horizon_3 指标')
+        self.assertIsNone(rows['run-half']['deltas']['horizon_3'])
+        self.assertIsNone(rows['run-none']['values']['overall'])
+        self.assertIsNone(rows['run-none']['deltas']['overall'])
+        with self.assertRaisesRegex(ValueError, '基准运行不在自选集合'):
+            custom_comparison(tasks, runs=['run-43'], base='run-base')
+        with self.assertRaisesRegex(ValueError, '请先选择'):
+            custom_comparison(tasks, runs=[])
+
+    def test_custom_api_export_and_download_share_one_payload(self):
+        """页面接口、JSON 导出与下载接口使用同一份自选口径，CSV/Excel 保留配对与差值列。"""
+        from deepsink.comparison import export_custom
+        from deepsink.web.service import custom_data, export_download
+        runs = ['run-base', 'run-43', 'run-42b']
+        with mock.patch('deepsink.task_store.is_legacy', return_value=False), mock.patch('deepsink.task_store.select_tasks', return_value=custom_sample()):
+            payload = custom_data('unused.db', {'runs': [','.join(runs)], 'base': ['run-base']})
+            name, media, body = export_download('unused.db', {'mode': ['custom'], 'format': ['json'], 'runs': [','.join(runs)], 'base': ['run-base']})
+            self.assertEqual(json.loads(body), payload)
+            self.assertEqual((name, media), ('custom-3-runs.json', 'application/json; charset=utf-8'))
+            csv_body = export_custom('unused.db', runs=runs, base='run-base', fmt='csv').decode('utf-8-sig')
+            book = export_custom('unused.db', runs=runs, base='run-base', fmt='xlsx')
+        self.assertIn('delta_MAPE_pp', csv_body)
+        self.assertIn('run-43', csv_body)
+        from io import BytesIO
+        from openpyxl import load_workbook
+        workbook = load_workbook(BytesIO(book))
+        self.addCleanup(workbook.close)
+        self.assertEqual(workbook.sheetnames, ['values', 'deltas'])
+        self.assertEqual(workbook['values'].cell(2, 1).value, 'run-base')
+        self.assertEqual([cell.value for cell in workbook['deltas'][2]][:4], ['run-43', 43, '否', 'seed 不一致：候选 43，基准 42'])
+
+
+class ComparisonRulesPreviewTests(unittest.TestCase):
+    def test_valid_rules_preview_lists_factors_and_seeds(self):
+        from deepsink.web.service import plan_rules_preview
+        plan = dict(plan_id='p', body='说明\n```comparison\n{"factors":{"LR":{"task-a":0.1},"Server":"server_id"},"summary_seeds":[42,43]}\n```\n结尾')
+        preview = plan_rules_preview(plan)
+        self.assertIsNone(preview['error'])
+        self.assertEqual([(item['title'], item['field'], item['values']) for item in preview['factors']], [('LR', None, [dict(task_id='task-a', value=0.1)]), ('Server', 'server_id', [])])
+        self.assertEqual(preview['seeds'], [42, 43])
+
+    def test_invalid_rules_report_line_and_column_on_both_sides(self):
+        """解析失败的具体错误与行列位置由同一函数生成，计划详情和结果页展示同一段文字。"""
+        from deepsink.web.service import plan_rules_preview
+        plan = dict(plan_id='p', body='说明\n```comparison\n{"factors": {,}}\n```')
+        first, second = plan_rules_preview(plan), plan_rules_preview(plan)
+        self.assertEqual(first, second)
+        self.assertIn('comparison 规则无效', first['error'])
+        self.assertRegex(first['error'], r'第 3 行第 \d+ 列')
+        self.assertIn('JSON 解析失败', first['error'])
+        broken = dict(plan_id='q', body='```comparison\n{"summary_seeds":[42]}\n```')
+        self.assertRegex(plan_rules_preview(broken)['error'], r'第 1 行 comparison 代码块')
+        self.assertIn('summary_seeds', plan_rules_preview(broken)['error'])
+        unclosed = dict(plan_id='r', body='```comparison\n{"summary_seeds":[42,43]}\n')
+        self.assertIn('结束', plan_rules_preview(unclosed)['error'])
+
+
+if __name__ == '__main__':
+    unittest.main()

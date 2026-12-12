@@ -68,4 +68,4 @@ class PlanExportTests(unittest.TestCase):
             self.assertEqual(main(['plan', 'export', '--db', str(self.db), '--output', str(output)]), 0)
         text = output.read_text(encoding='utf-8')
         self.assertIn('仅供查看', text)
-        self.assertIn('plan 命令更新', text)
+        self.assertIn('deepsink plan` 命令更新', text)

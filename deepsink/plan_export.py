@@ -130,7 +130,7 @@ def render_plans(db, *, output='docs/RESEARCH_BOARD.md', sampled_at=None, connec
     lines = [
         '# Research board',
         '',
-        f'> 此页由 `{db_label}` 导出，仅供查看。请使用 board plan 命令更新计划、正文或任务关联。',
+        f'> 此页由 `{db_label}` 导出，仅供查看。请使用 `deepsink plan` 命令更新计划、正文或任务关联。',
         '',
         f'- 导出时间（北京时间）：{stamp}',
         f'- 进行中：{sum(plan["status"] == "active" for plan in plans)} 份',

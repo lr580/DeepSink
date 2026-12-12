@@ -18,6 +18,20 @@ export const statusName = s => s ? (statusLabels[s] || s) : '未知'
 // 蓝色仅由现场确认的进程使用，入库状态本身不能证明进程仍在运行。
 export const statusTone = s => ['active','completed','audit_passed','metrics_available'].includes(s) ? 'green' : ['failed','output_ambiguous','paused'].includes(s) ? 'amber' : ''
 export const dateTime = s => s ? new Date(s).toLocaleString('zh-CN', {hour12:false}) : '—'
+// 开始日期优先采用人工核实记录；缺失时区分排队任务、已有执行记录和历史记录。
+export function planStart(plan, tasks = [], full = false) {
+  if (plan.started_at) return {text:full ? plan.started_at : plan.started_at.slice(0,10),hint:'计划实际开始时间 '+plan.started_at}
+  const historical = {text:'历史时间不详',hint:'已有关联运行或收尾记录，现有材料缺少可确认的计划首次执行时间'}
+  if (plan.status === 'closed') return historical
+  const identities = new Set(plan.task_ids || [])
+  const linked = tasks.filter(task => identities.has(task.task_id))
+  const executing = linked.some(task => ['cache_preparing','cache_ready','waiting_for_gpu','training_started'].includes((task.runs || []).at(-1)?.status))
+  if (executing) return {text:'已启动，时间待补',hint:'关联任务已有执行记录，计划实际开始时间尚待核实补录'}
+  if (linked.some(task => task.queue_position != null || task.queue_order != null || ['queued','queued_after'].includes((task.runs || []).at(-1)?.status))) return {text:'等待任务启动',hint:'有新任务正在等待执行，复用的历史基准不能确定本计划的开始时间'}
+  if (linked.some(task => task.runs?.length)) return historical
+  if (linked.length === identities.size) return {text:'尚未启动',hint:'计划尚无关联运行记录'}
+  return {text:'开始时间待补',hint:'当前任务资料不完整，计划开始时间尚待核实补录'}
+}
 export const num = n => typeof n === 'number' ? n.toLocaleString('en-US',{maximumFractionDigits:4}) : '—'
 export const latest = t => t.runs.at(-1) || {}
 export const cacheProgressText = p => p ? p.completed + '/' + p.total : ''

@@ -14,6 +14,7 @@ import DocView from './DocView.vue'
 import Help from './Help.vue'
 import Tag from './Tag.vue'
 import Coverage from './Coverage.vue'
+import PlanStart from './PlanStart.vue'
 import {activeTasks,api,hosts,dateTime,isWaiting,latest,queueSummary,setStatusLabels} from './shared'
 import {tip} from './tip'
 const vTip=tip
@@ -65,7 +66,7 @@ onUnmounted(()=>{clearInterval(timer);clearInterval(monitor);window.removeEventL
 <div class="load-state" v-else-if="sampling&&!error" role="status"><RefreshCw class="spin"/><div><b>正在采样服务器</b><small>GPU、内存和训练进程来自现场 SSH 采样，比本地任务库慢几秒</small></div></div>
 <template v-if="view==='overview'"><div class="stats" v-if="boardReady"><button v-for="s in stats" class="stat" v-tip="'打开'+s.label+'页面'" @click="go(s.view)"><div><span>{{s.label}}</span><component :is="s.icon" :class="s.color"/></div><strong>{{s.value}}</strong><small>{{s.foot}}</small><span v-if="s.total" class="bar"><i :style="{width:s.pct+'%'}"></i></span></button></div>
 <Monitor :live="live" :logins="board.logins" @open-task="task"><div class="section-title"><h2><FolderOpen/>实验计划</h2><button class="text-btn" v-tip="'查看全部计划并可筛选状态'" @click="go('plans')">全部计划 <ArrowRight/></button></div>
-<div class="table-wrap"><table><thead><tr><th>计划名称</th><th>状态</th><th>对比覆盖</th><th>开始日期</th></tr></thead><tbody><tr v-for="p in board.plans.slice(0,5)" :key="p.plan_id"><td><button class="link" v-tip="'打开计划详情'" @click="plan(p.plan_id)">{{p.title}}</button><small>{{p.plan_id}}</small></td><td><Tag :value="p.status"/></td><td><Coverage :plan="p" @compare="id=>go('results',{mode:'plan',plan:id,horizon:'-1'})"/></td><td class="nowrap">{{p.started_at?.slice(0,10)||'—'}}</td></tr></tbody></table></div><p class="empty-inline" v-if="boardReady&&!board.plans.length">暂无计划</p></Monitor>
+<div class="table-wrap"><table><thead><tr><th>计划名称</th><th>状态</th><th>对比覆盖</th><th>开始日期</th></tr></thead><tbody><tr v-for="p in board.plans.slice(0,5)" :key="p.plan_id"><td><button class="link" v-tip="'打开计划详情'" @click="plan(p.plan_id)">{{p.title}}</button><small>{{p.plan_id}}</small></td><td><Tag :value="p.status"/></td><td><Coverage :plan="p" @compare="id=>go('results',{mode:'plan',plan:id,horizon:'-1'})"/></td><td class="nowrap"><PlanStart :plan="p" :tasks="board.tasks"/></td></tr></tbody></table></div><p class="empty-inline" v-if="boardReady&&!board.plans.length">暂无计划</p></Monitor>
 </template><Tasks v-else-if="view==='tasks'" :board="board" :initial-plan="initialPlan" :initial-query="query" @open-task="task" @enqueue="enqueue"/>
 <Plans v-else-if="view==='plans'" :board="board" :initial-query="query" @open="plan" @create="plan('')" @filter-tasks="filterTasks" @navigate="go"/>
 <Results v-else-if="view==='results'" :board="board" :revision="revision" :initial-query="query" @open-task="task" @open-plan="plan" @navigate="go"/>

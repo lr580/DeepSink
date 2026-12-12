@@ -4,13 +4,13 @@ import {ListOrdered} from 'lucide-vue-next'
 import CopyId from './CopyId.vue'
 import Tag from './Tag.vue'
 import {tip} from './tip'
-import {dateTime,hosts,num,statusName} from './shared'
+import {cacheProgressText,dateTime,hosts,num,statusName} from './shared'
 const vTip=tip
 defineEmits(['enqueue','openPlan','compare'])
 const props=defineProps({task:Object,plans:Array,runId:String,live:Object,servers:Array})
 const linked=computed(()=>props.plans.filter(p=>p.task_ids.includes(props.task.task_id)))
 const selected=ref(props.runId||props.task.runs.at(-1)?.run_id)
-const run=computed(()=>props.task.runs.find(r=>r.run_id===selected.value))
+const run=computed(()=>{const saved=props.task.runs.find(r=>r.run_id===selected.value),current=proc.value;return saved&&current?{...saved,status:current.phase||saved.status,source_phase:current.phase||saved.source_phase,epoch:current.epoch??saved.epoch,epoch_budget:current.epoch_budget??saved.epoch_budget}:saved})
 const server=computed(()=>{const id=(run.value?.server_id)||props.task.server_id;return hosts[id]||id||'—'})
 const audit=computed(()=>run.value?.audit_meta||{})
 const auditLabel=computed(()=>audit.value.passed===true?'通过':audit.value.passed===false?'未通过':'未登记')
@@ -20,7 +20,7 @@ const now=ref(Date.now())
 let timer
 onMounted(()=>{timer=setInterval(()=>now.value=Date.now(),30000)})
 onUnmounted(()=>clearInterval(timer))
-const proc=computed(()=>Object.values(props.live||{}).flatMap(sample=>sample.processes||[]).find(p=>p.training&&p.task_id===props.task.task_id&&(!selected.value||p.run_id===selected.value)))
+const proc=computed(()=>Object.values(props.live||{}).filter(sample=>!sample.error).flatMap(sample=>sample.processes||[]).find(p=>p.training&&!p.ambiguous&&p.task_id===props.task.task_id&&(!selected.value||p.run_id===selected.value)))
 const eta=computed(()=>{
   const r=run.value
   if(!r)return{text:'不可估算',reason:'还没有运行记录'}
@@ -37,7 +37,7 @@ const eta=computed(()=>{
 const sampled=computed(()=>{const id=run.value?.server_id||props.task.server_id;const found=(props.servers||[]).find(s=>s.server_id===id);if(!found?.last_scan_finished_at)return{text:'—',reason:'该服务器还没有完成过现场采样'};const at=found.last_scan_finished_at;return{text:dateTime(at)+'（'+dur((now.value-Date.parse(at))/1000)+'前）',reason:'该服务器最近一次现场采样完成时间'}})
 const auditFacts=computed(()=>{const a=audit.value;return[['完成轮次',a.epochs],['验证轮次',a.val_epochs??a.val_epoch_count],['训练轮次',a.train_epochs??a.train_epoch_count],['测试调用',a.test_calls??a.test_count],['完成时间',a.finished_at?dateTime(a.finished_at):null],['训练耗时',a.wall_seconds?dur(a.wall_seconds):null],['缓存未变',a.cache_unchanged===true?'是':a.cache_unchanged===false?'否':null],['接续起点',a.resume_epoch],['源提交',a.source_commit?a.source_commit.slice(0,12):null],['设备',a.device]].filter(([,v])=>v!=null&&v!=='')})
 const taskFacts=computed(()=>[['数据集',props.task.dataset],['模型',props.task.model],['Seed',props.task.seed],['条件',props.task.condition],['服务器',server.value],['任务定义',props.task.source_path],['计划配置',props.task.config_path],['更新时间',props.task.updated_at?dateTime(props.task.updated_at):null]])
-const runFacts=computed(()=>run.value?[['服务器',hosts[run.value.server_id]||run.value.server_id],['更新时间',run.value.updated_at?dateTime(run.value.updated_at):null],['日志',run.value.log_path],['指标文件',run.value.result_path],['输出目录',run.value.output_dir],['审计文件',run.value.audit_path]]:[])
+const runFacts=computed(()=>run.value?[['服务器',hosts[run.value.server_id]||run.value.server_id],['进程 PID',proc.value?.pid],['GPU',proc.value?.gpus?.length?proc.value.gpus.join(', '):proc.value?.phase==='cache_preparing'?'CPU':null],...(proc.value?.cache_progress?[['建库进度',cacheProgressText(proc.value.cache_progress)],['本阶段剩余',proc.value.cache_progress.remaining]]:[]),['更新时间',run.value.updated_at?dateTime(run.value.updated_at):null],['日志',run.value.log_path],['指标文件',run.value.result_path],['输出目录',run.value.output_dir],['审计文件',run.value.audit_path]]:[])
 </script>
 <template><div class="detail-title"><div><small>任务名称</small><h3>{{task.name}}</h3></div><div class="toolbar"><button v-for="p in linked" :key="p.plan_id" v-tip="'打开实验结果页，按计划「'+p.title+'」查看覆盖数与指标矩阵'" @click="$emit('compare',p.plan_id)">查看对比 · {{p.title}}</button><button @click="$emit('enqueue',task.task_id)" v-tip="'打开队列设置：选择目标服务器、指定使用的卡与最低显存'"><ListOrdered/>队列设置</button></div></div>
 <dl class="facts"><dt>任务编号</dt><dd><CopyId :value="task.task_id"/></dd><dt>最近状态</dt><dd><Tag :value="task.status"/></dd><template v-for="[k,v] in taskFacts"><dt>{{k}}</dt><dd>{{v??'—'}}</dd></template><dt>关联计划</dt><dd><template v-if="linked.length"><button v-for="p in linked" class="link chip-link" v-tip="'打开计划详情'" @click="$emit('openPlan',p.plan_id)">{{p.title}}</button></template><template v-else>—</template></dd></dl>

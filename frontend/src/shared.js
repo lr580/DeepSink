@@ -20,6 +20,17 @@ export const statusTone = s => ['active','completed','audit_passed','metrics_ava
 export const dateTime = s => s ? new Date(s).toLocaleString('zh-CN', {hour12:false}) : '—'
 export const num = n => typeof n === 'number' ? n.toLocaleString('en-US',{maximumFractionDigits:4}) : '—'
 export const latest = t => t.runs.at(-1) || {}
+export const cacheProgressText = p => p ? p.completed + '/' + p.total : ''
+// 轮次列第二行：当前建库划分与剩余时间，按日志原有的 mm:ss / 时:分:秒 换算成「x 时 x 分」；缺剩余时间时留空。
+export const cacheStageText = p => {
+  const modes = {train:'训练集',valid:'验证集',test:'测试集'}
+  if (!p || !p.remaining) return ''
+  const parts = String(p.remaining).split(':').map(Number)
+  if (parts.some(n => !Number.isFinite(n))) return ''
+  const hours = parts.length === 3 ? parts[0] : 0
+  const minutes = parts.length === 3 ? parts[1] : parts[0]
+  return (modes[p.mode] || '') + '还剩 ' + (hours > 0 ? hours + ' 时 ' + minutes + ' 分' : minutes + ' 分')
+}
 export const matches = (term, ...values) => values.some(v => String(v ?? '').toLowerCase().includes(term.trim().toLowerCase()))
 export const isWaiting = run => ['queued','queued_after','cache_ready','waiting_for_gpu'].includes(run.status)
 
@@ -78,6 +89,12 @@ export function activeTasks(board, live) {
       row.started_at = proc.started_at || row.started_at || ''
       // 归属无法唯一确定时只保留进程事实，不继承任何运行状态与轮次。
       row.status = proc.ambiguous ? 'output_ambiguous' : proc.phase || 'training_started'
+      row.cache_progress = !proc.ambiguous && row.status === 'cache_preparing' ? proc.cache_progress : null
+      if (!proc.ambiguous && Number.isInteger(proc.epoch)) {
+        row.epoch = proc.epoch
+        row.epoch_budget = proc.epoch_budget ?? row.epoch_budget
+        row.recorded_at = sample.sampled_at
+      }
       row.ambiguous = proc.ambiguous || ''
       row.pids.push(proc.pid)
       row.gpus = [...new Set([...row.gpus, ...(proc.gpus || [])])].sort((a,b) => a-b)

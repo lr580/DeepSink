@@ -25,6 +25,18 @@ test('真实队列组件能显示无手工位置的等待任务和采样时间',
     assert.match(managed, /待分配服务器/)
     assert.match(managed, /停止新增派发/)
     assert.match(managed, /已准备：新服、旧服/)
+    // controller 面板把预览结果分成可派发与暂不可派发两组，并标出这次采样的时间；说明文字只在悬停提示里。
+    const preview = {tasks:[{task_id:'ready',name:'可跑任务',candidates:{old:[3]},explanations:['old 候选 GPU 3'],required_mib:16000},{task_id:'wait',name:'gba_v3_seed_44',candidates:{},explanations:['old 没有空闲 GPU'],required_mib:16384}],first_candidate:'ready',sampled_at:{old:'2026-12-12T21:20:21+08:00'},errors:{}}
+    const panel = await renderToString(createSSRApp(Queue,{active:[],waiting:[],queue:[],live:{},controller:{running:true},dispatches:[],preview}))
+    assert.match(panel, /可立即派发/)
+    assert.match(panel, /暂不可派发/)
+    assert.match(panel, /下一轮派发/)
+    assert.match(panel, /旧服务器 GPU 3/)
+    assert.match(panel, /没有空闲 GPU/)
+    assert.match(panel, /旧服务器/)
+    assert.match(panel, /12\/12/)
+    assert.doesNotMatch(panel, /候选 GPU/)
+    assert.doesNotMatch(panel, /本机管理唯一队列/)
     const row={task_id:'train',name:'训练',key:'train',server_id:'old',status:'training_started',pids:[],gpus:[]}
     const renderActive=active=>renderToString(createSSRApp(Queue,{active,waiting:[],queue:[],live:{}}))
     const stale=await renderActive([{...row,stale:true,confirmed:false}])
@@ -34,6 +46,17 @@ test('真实队列组件能显示无手工位置的等待任务和采样时间',
     assert.match(live,/tag-link blue/)
     assert.match(live,/训练中/)
     assert.ok(live.includes('#help?anchor='+encodeURIComponent('执行主线')))
+    const progress={mode:'train',percent:37.4,completed:246,total:657,remaining:'1:01:43'}
+    const cache=await renderActive([{...row,status:'cache_preparing',confirmed:true,pids:[41],cache_progress:progress}])
+    assert.match(cache,/246\/657/)
+    assert.match(cache,/训练集还剩 1 时 1 分/)
+    assert.doesNotMatch(cache,/37\.4%/)
+    assert.doesNotMatch(cache,/批/)
+    const {default:TaskDetail}=await server.ssrLoadModule('/src/TaskDetail.vue')
+    const detail=await renderToString(createSSRApp(TaskDetail,{task:{task_id:'cache',name:'检索侧消融',runs:[{run_id:'run-cache',server_id:'old',status:'training_started'}]},plans:[],servers:[],live:{old:{processes:[{training:true,task_id:'cache',run_id:'run-cache',phase:'cache_preparing',pid:41,gpus:[],cache_progress:progress}]}}}))
+    assert.match(detail,/246\/657/)
+    assert.match(detail,/本阶段剩余/)
+    assert.match(detail,/1:01:43/)
   } finally {
     await server.close()
   }

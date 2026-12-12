@@ -1,0 +1,14 @@
+{
+  "new": {
+    "ssh_target": "user@new-server.example:22",
+    "repo_root": "/path/to/BasicTS",
+    "python_bin": "/path/to/python",
+    "reserved_idle_gpus": 2
+  },
+  "old": {
+    "ssh_target": "user@old-server.example:22",
+    "repo_root": "/path/to/BasicTS",
+    "python_bin": "/path/to/python",
+    "reserved_idle_gpus": 0
+  }
+}

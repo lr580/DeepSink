@@ -1,0 +1,24 @@
+# 本机状态：数据库、连接配置、导出产物和扫描材料都不入 Git
+/.local/
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+build/
+dist/
+.venv/
+
+# 前端依赖与构建产物
+/frontend/node_modules/
+/frontend/dist/
+
+# 运行时临时文件
+*.controller.lock
+*.controller.json
+*.controller.stop
+db.sqlite3-wal
+db.sqlite3-shm
+db.sqlite3-journal
+
+.DS_Store

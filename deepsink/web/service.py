@@ -1,0 +1,320 @@
+"""供 Vue 页面调用的研究看板数据服务。"""
+
+import json
+import re
+import shlex
+import tempfile
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timezone
+from pathlib import Path, PurePosixPath
+from threading import Lock, Thread
+
+from .. import DEFAULT_DB
+from .. import config
+from ..comparison import export_custom, load_comparison, load_custom, merged_view, plan_coverage
+from ..comparison_layout import comparison_view, plan_rules
+from ..dispatch_store import control_data
+from ..models import STATUS_LABELS, Plan
+from ..plan_store import change_links, create_plan, edit_plan, select_plans
+from ..queue import edit_queue, list_queue
+from ..servers import SERVERS, remote_command, ssh_connection
+from ..task_store import REPO, connect, read_snapshot, select_tasks
+
+WRAPPER = config.SSH_WRAPPER
+""" 研究工作区里的 SSH 包装器入口。 """
+
+REPO_SIZE_CACHE = {}
+""" 按服务器缓存 du 结果；成功缓存 10 分钟，失败缓存 2 分钟，避免每次采样都跑 du。 """
+
+
+def plan_rules_preview(plan):
+    """把计划的 comparison 规则整理成可读预览；解析失败时保留具体错误，供计划详情与结果页同一处展示。"""
+    try:
+        factors, seeds = plan_rules(plan)
+    except ValueError as exc:
+        return dict(factors=[], seeds=[], error=str(exc))
+    items = []
+    for title, field in factors.items():
+        items.append(dict(title=title, field=None, values=[dict(task_id=key, value=value) for key, value in field.items()]) if isinstance(field, dict) else dict(title=title, field=field, values=[]))
+    return dict(factors=items, seeds=list(seeds), error=None)
+
+
+def board_data(db):
+    """在同一快照读取计划、任务和指标，沿用 CLI 的队列位置，并附每计划对比覆盖数。"""
+    with read_snapshot(db) as con:
+        tasks = select_tasks(db, connection=con)
+        plans = select_plans(db, connection=con)
+        servers = [dict(row) for row in con.execute('SELECT * FROM servers ORDER BY server_id')]
+    coverage = {item['plan_id']: item for item in plan_coverage(tasks, plans)}
+    for plan in plans:
+        plan['coverage'] = coverage[plan['plan_id']]
+        plan['comparison_rules'] = plan_rules_preview(plan)
+    queue = sorted((t for t in tasks if t['queue_position'] is not None), key=lambda t: t['queue_position'])
+    control = control_data(db)
+    for task in tasks:
+        task['execution_ready'] = task['task_id'] in control['specs']
+        task['prepared_server_ids'] = list(control['specs'].get(task['task_id'], {}).get('targets', {}))
+        task['controller_handoff'] = task['task_id'] in control['handoffs']
+    return dict(tasks=tasks, plans=plans, queue=[t['task_id'] for t in queue], servers=servers, logins=server_logins(), status_labels=STATUS_LABELS, dispatches=control['dispatches'])
+
+
+def server_logins():
+    """ 按共享配置拆分登录目标，供页面展示可直接粘贴的 SSH 命令。 """
+    logins = {}
+    for identity, server in SERVERS.items():
+        try:
+            destination, port = ssh_connection(server)
+        except ValueError:
+            continue
+        user, _, host = destination.partition('@')
+        logins[identity] = dict(user=user, host=host, port=port)
+    return logins
+
+
+def task_ids(data):
+    values = data.get('task_ids')
+    if not isinstance(values, list) or not all(isinstance(v, str) and v for v in values):
+        raise ValueError('任务编号须为字符串列表')
+    return list(dict.fromkeys(values))
+
+
+def save_plan(db, action, data):
+    """计划和任务关联在同一事务内保存，版本校验避免覆盖另一窗口的修改。"""
+    identity = data['plan_id']
+    fields = {key: data[key] for key in ('title', 'status', 'body', 'started_at', 'include_in_comparison') if key in data}
+    with connect(db, write=True) as con:
+        if action == 'create':
+            if not create_plan(con, Plan(plan_id=identity, original_body=fields['body'], **fields), task_ids(data)):
+                raise ValueError('计划编号已存在')
+            return
+        current = con.execute('SELECT updated_at FROM plans WHERE plan_id=?', (identity,)).fetchone()
+        if current is None or current[0] != data['updated_at']:
+            raise ValueError('计划已变更或删除，请刷新后重试')
+        if action == 'delete':
+            con.execute('DELETE FROM plan_tasks WHERE plan_id=?', (identity,))
+            con.execute('DELETE FROM plans WHERE plan_id=?', (identity,))
+        elif action == 'update':
+            edit_plan(con, identity, fields)
+            linked = {row[0] for row in con.execute('SELECT task_id FROM plan_tasks WHERE plan_id=?', (identity,))}
+            wanted = set(task_ids(data))
+            change_links(con, identity, linked - wanted, remove=True)
+            change_links(con, identity, wanted - linked)
+        else:
+            raise ValueError('未知计划操作')
+
+
+def queue_change(db, data):
+    options = {key: data[key] for key in ('before', 'allowed_server_ids', 'min_free_mib', 'gpu_ids') if key in data}
+    return edit_queue(db, data['action'], task_ids(data), **options)
+
+
+def plan_scope(params):
+    """读取总表勾选的计划范围；未传或为空表示全部参与准确率对比的计划。"""
+    values = [part for value in params.get('plans', []) for part in value.split(',') if part]
+    return list(dict.fromkeys(values)) or ['0']
+
+
+def custom_data(db, params):
+    """读取自选运行，返回数值、配对结论与相对基准的差值；页面与自选导出共用同一份口径。"""
+    runs = [part for value in params.get('runs', []) for part in value.split(',') if part]
+    return load_custom(db, runs=runs, base=(params.get('base') or [''])[0])
+
+
+def comparison_data(db, params):
+    """复用 llm_tfp 的运行结果和 board 的计划布局，返回完整来源明细、逐计划覆盖数与待补项；mode=all 输出合并总表。"""
+    mode = (params.get('mode') or ['plan'])[0]
+    if mode not in ('plan', 'all', 'custom'):
+        raise ValueError('对比模式仅支持 plan、all 或 custom')
+    if mode == 'custom':
+        return custom_data(db, params)
+    ids = plan_scope(params) if mode == 'all' else params.get('plan', [])
+    data = load_comparison(db, servers=params.get('server', []), datasets=params.get('dataset', []), models=params.get('model', []), seeds=[int(v) for v in params.get('seed', [])], horizon=int(params.get('horizon', [-1])[0]), plans=ids)
+    extras = dict(scope=data['scope'], coverage=data['coverage'], pending=data['pending'])
+    if not data['sources']:
+        return dict(columns=[], rows=[], skipped=data['skipped'], **extras)
+    if mode == 'all':
+        matrix = merged_view(data)
+    else:
+        factors, seeds = plan_rules(data['plans'][0]) if data['plans'] else ({}, ())
+        matrix = comparison_view(data['results'], data['sources'], factors, seeds)
+    view, labels, sources = matrix
+    label_rows = json.loads(labels.to_json(orient='records'))
+    values = json.loads(view.to_json(orient='values', double_precision=15))
+    columns = [list(pair) for pair in view.columns]
+    return dict(columns=columns, rows=[dict(label=label, values=line, sources={dataset: [dict(source) for source in items] for dataset, items in refs.items()}) for label, line, refs in zip(label_rows, values, sources)], skipped=data['skipped'], **extras)
+
+
+EXPORT_ARTIFACTS = {'plan': ('xlsx', False, 'comparison.xlsx'), 'merged': ('xlsx', True, 'comparison_merged.xlsx'), 'csv': ('csv', False, 'results.csv'), 'json': ('csv', False, 'sources.json'), 'latex': ('latex', False, 'comparison.tex')}
+""" 页面导出菜单可下载的产物：导出格式、是否合并成一张总表、临时目录内的文件名。 """
+
+EXPORT_TYPES = {'xlsx': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', 'csv': 'text/csv; charset=utf-8', 'json': 'application/json; charset=utf-8', 'tex': 'text/x-tex; charset=utf-8'}
+""" 导出文件的响应类型；网页按 Content-Disposition 保存为附件。 """
+
+
+def export_download(db, params):
+    """按页面当前筛选在服务端生成一份对比产物，返回文件名、响应类型与字节；口径与页面矩阵共用同一份数据加载。"""
+    from ..comparison import export_results
+    mode = (params.get('mode') or ['plan'])[0]
+    if mode not in ('plan', 'all', 'custom'):
+        raise ValueError('导出模式仅支持 plan、all 或 custom')
+    fmt = (params.get('format') or ['merged'])[0]
+    if mode == 'custom':
+        kind = 'xlsx' if fmt in ('custom', 'plan', 'merged') else fmt
+        if kind not in ('xlsx', 'csv', 'json'):
+            raise ValueError('自选运行导出支持 custom、csv 或 json')
+        runs = [part for value in params.get('runs', []) for part in value.split(',') if part]
+        if not runs:
+            raise ValueError('自选运行导出需要先选择运行')
+        payload = export_custom(db, runs=runs, base=(params.get('base') or [''])[0], fmt=kind)
+        return (f'custom-{len(runs)}-runs.{kind}', EXPORT_TYPES[kind], payload)
+    if fmt not in EXPORT_ARTIFACTS:
+        raise ValueError('导出格式仅支持：' + '、'.join(EXPORT_ARTIFACTS))
+    plans = plan_scope(params) if mode == 'all' else [value for value in params.get('plan', []) if value]
+    if not plans:
+        raise ValueError('导出需要先在页面上选择计划')
+    horizon = int(params.get('horizon', [-1])[0])
+    kind, single_sheet, name = EXPORT_ARTIFACTS[fmt]
+    extras = ['json'] if fmt == 'json' else []
+    with tempfile.TemporaryDirectory(prefix='board-export-') as folder:
+        report = Path(folder) / 'report'
+        export_results(db, report, kind, servers=params.get('server', []), datasets=params.get('dataset', []), horizon=horizon, plans=plans, single_sheet=single_sheet, extras=extras)
+        payload = (report / name).read_bytes()
+    scope = 'overall' if horizon == -1 else 'horizon-' + str(horizon)
+    label = 'all-plans' if mode == 'all' else '-'.join(plans)
+    label = re.sub(r'[^0-9A-Za-z._-]+', '_', label).strip('_') or 'plans'
+    suffix = Path(name).suffix
+    return (f'{fmt}-{label}-{scope}{suffix}', EXPORT_TYPES[suffix[1:]], payload)
+
+
+def repo_size(server):
+    """ 统计仓库占用（du）；成功缓存 10 分钟，失败缓存 2 分钟并复用上次数值。 """
+    now = datetime.now(timezone.utc)
+    cached = REPO_SIZE_CACHE.get(server.server_id)
+    fresh = cached and (now - cached['at']).total_seconds() < (600 if cached['ok'] else 120)
+    if fresh:
+        return {'bytes': cached['bytes'], 'measured_at': cached['measured_at'], 'error': cached['error'], 'cached': True}
+    try:
+        result = remote_command(WRAPPER, server, 'du -s -B1 ' + shlex.quote(server.repo_root), timeout=15)
+        if result.returncode:
+            raise ValueError(result.stderr.strip() or '无法统计仓库占用')
+        entry = {'bytes': int(result.stdout.split()[0]), 'measured_at': now.isoformat(), 'error': None, 'ok': True, 'at': now}
+    except Exception as exc:
+        entry = {'bytes': cached['bytes'] if cached else None, 'measured_at': cached['measured_at'] if cached else None, 'error': str(exc), 'ok': False, 'at': now}
+    REPO_SIZE_CACHE[server.server_id] = entry
+    return {'bytes': entry['bytes'], 'measured_at': entry['measured_at'], 'error': entry['error'], 'cached': entry['ok']}
+
+
+def live_server(db, identity):
+    """通过已有 SSH 包装器读取现场；只在能唯一确定运行时关联，多候选或多次运行标记归属待核对。"""
+    server = SERVERS[identity]
+    directory = Path(__file__).parent
+    script = (directory.parent / 'queue_probe.py').read_text(encoding='utf-8') + '\n' + (directory / 'live_probe.py').read_text(encoding='utf-8')
+    script += '\nprint(json.dumps(live_snapshot(' + ascii(server.repo_root) + ')))\n'
+    result = remote_command(WRAPPER, server, 'python3 -', stdin=script, timeout=45)
+    if result.returncode:
+        raise ValueError(result.stderr.strip() or 'SSH 采样失败')
+    live = json.loads(result.stdout)
+    with read_snapshot(db) as con:
+        runs = [dict(row) for row in con.execute('SELECT run_id,task_id,log_path FROM runs WHERE server_id=? AND log_path IS NOT NULL', (identity,))]
+        task_runs = {}
+        for row in con.execute('SELECT run_id,task_id FROM runs WHERE server_id=?', (identity,)):
+            task_runs.setdefault(row['task_id'], []).append(row['run_id'])
+        tasks = [dict(row) for row in con.execute('SELECT task_id,name,source_path FROM tasks WHERE source_path IS NOT NULL AND (server_id=? OR task_id IN (SELECT task_id FROM runs WHERE server_id=?))', (identity, identity))]
+    by_log = {}
+    for row in runs:
+        by_log.setdefault(row['log_path'], []).append(row)
+    by_task = {row['task_id']: row for row in tasks}
+
+    def directory_tasks(proc):
+        """同一清单目录下的候选任务，用于日志未精确命中时的等价证据。"""
+        log = PurePosixPath(proc['log_path'])
+        return [row for row in tasks if PurePosixPath(row['source_path']).name == 'manifest.json' and PurePosixPath(row['source_path']).parent == log.parent]
+
+    def associate(proc):
+        """返回 (可关联字段, 待核对原因)；只有唯一运行或唯一任务且该任务只有一次运行才成立。"""
+        matches = by_log.get(proc.get('log_path'), [])
+        if len(matches) == 1:
+            task_id = matches[0]['task_id']
+            return {'run_id': matches[0]['run_id'], 'task_id': task_id, 'name': by_task.get(task_id, {}).get('name')}, ''
+        if matches:
+            return None, '同一条日志对应多条运行'
+        if not (proc.get('training') and proc.get('log_path')):
+            return None, ''
+        found = directory_tasks(proc)
+        if not found:
+            return None, ''
+        named = [row for row in found if row['name'] == PurePosixPath(proc['log_path']).stem]
+        pool = named or found
+        if len(pool) > 1:
+            return None, '同目录存在多条候选任务'
+        task = pool[0]
+        fields = {'task_id': task['task_id'], 'name': task['name']}
+        identities = task_runs.get(task['task_id'], [])
+        if not identities:
+            return dict(fields, run_id=None), ''
+        if len(identities) > 1:
+            return None, '同目录任务已有多次运行'
+        return dict(fields, run_id=identities[0]), ''
+
+    for proc in live['processes']:
+        fields, reason = associate(proc)
+        if fields:
+            proc.update(fields)
+        elif reason:
+            proc['ambiguous'] = reason
+            if proc.get('training') and proc.get('log_path'):
+                # 仍保留任务名便于辨认，但不给 run_id，避免沿用该任务旧运行的轮次与指标。
+                named = [row for row in directory_tasks(proc) if row['name'] == PurePosixPath(proc['log_path']).stem]
+                if len(named) == 1:
+                    proc['name'] = named[0]['name']
+    live['repo_size'] = repo_size(server)
+    return live
+
+
+class Sync:
+    """共用一次双服扫描，保存分服回执及采集原件。"""
+
+    def __init__(self, db):
+        self.db = db
+        self.lock = Lock()
+        self.state = {'running': False, 'servers': {}}
+
+    def status(self):
+        with self.lock:
+            return dict(self.state, servers=dict(self.state['servers']))
+
+    def start(self):
+        with self.lock:
+            if self.state['running']:
+                return
+            self.state = {'running': True, 'servers': {}}
+        Thread(target=self._run, daemon=True).start()
+
+    def _collect(self, identity):
+        from ..scan.remote import bundle, scan_server
+        from ..scan.importer import import_tasks
+        root = config.LOGS_DIR / 'research_board/scans'
+        report = scan_server(WRAPPER, SERVERS[identity], bundle())
+        root.mkdir(parents=True, exist_ok=True)
+        stamp = datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%S%fZ')
+        path = root / f'{identity}-{stamp}.json'
+        with path.open('x', encoding='utf-8') as out:
+            json.dump(report, out, ensure_ascii=False, allow_nan=False)
+        preview = import_tasks(self.db, [report], preview=True)[0]
+        receipt = import_tasks(self.db, [report])[0]
+        return dict(sampled_at=report['finished_at'], tasks=receipt.get('extracted_tasks', preview.get('extracted_tasks')), runs=receipt.get('extracted_runs', preview.get('extracted_runs')), review=len(receipt.get('review', preview.get('review', []))), path=str(path), skipped=receipt.get('skipped'))
+
+    def _run(self):
+        try:
+            with ThreadPoolExecutor(max_workers=len(SERVERS)) as pool:
+                jobs = {identity: pool.submit(self._collect, identity) for identity in SERVERS}
+                for identity, job in jobs.items():
+                    try:
+                        result = job.result()
+                    except Exception as exc:
+                        result = {'error': str(exc)}
+                    with self.lock:
+                        self.state['servers'][identity] = result
+        finally:
+            with self.lock:
+                self.state['running'] = False

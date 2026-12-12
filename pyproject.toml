@@ -1,0 +1,21 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "deepsink"
+version = "0.1.0"
+description = "科研实验管理与调度看板：研究计划、任务队列、双服 worker 与结果对比"
+readme = "README.md"
+requires-python = ">=3.9"
+dependencies = []
+
+[project.optional-dependencies]
+excel = ["openpyxl"]
+comparison = ["llm_tfp"]
+
+[project.scripts]
+deepsink = "deepsink.main:main"
+
+[tool.setuptools]
+packages = ["deepsink", "deepsink.scan", "deepsink.web", "adapters", "adapters.basicts"]

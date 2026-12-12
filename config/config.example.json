@@ -1,0 +1,5 @@
+{
+  "workspace": "../",
+  "ssh_wrapper": "scripts/windows_sysu_ssh.sh",
+  "verified_writers": "docs/experiments/evidence/board/verified_output_writers.json"
+}

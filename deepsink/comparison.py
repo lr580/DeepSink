@@ -1,0 +1,586 @@
+"""整理离线实验结果，保留运行来源并导出对比表。"""
+
+import json
+import math
+import re
+import shutil
+import sqlite3
+import tempfile
+from contextlib import closing
+from copy import copy
+from hashlib import sha256
+from pathlib import Path
+
+from . import config
+
+
+DEFAULT_EXPORTS = config.EXPORTS_DIR
+""" 默认对比产物目录；位于本机数据目录，不纳入 Git。 """
+
+
+def _library():
+    """只在使用结果库时加载依赖，普通看板查询保持原有环境要求。"""
+    try:
+        from llm_tfp import EvaluateResult, Result, Results, pdDataFrame2excel
+    except ImportError as exc:
+        raise ValueError(
+            '实验结果对比所需的结果库或其依赖未安装；请在当前 Python 环境运行 '
+            'python -m pip install -e "../llm_tfp[excel]"'
+        ) from exc
+    return EvaluateResult, Result, Results, pdDataFrame2excel
+
+
+def metric_scope(horizon):
+    """把 horizon 解析为指标分组名；-1 表示 overall，正整数表示单个预测步。"""
+    if type(horizon) is not int or (horizon != -1 and horizon <= 0):
+        raise ValueError('horizon 必须为 -1（overall）或正整数')
+    return 'overall' if horizon == -1 else f'horizon_{horizon}'
+
+
+def admission(task, run, scope):
+    """判定一次运行能否进入对比，返回指标三元组或跳过项；网页覆盖数与 CLI 导出共用这一处口径。"""
+    if not task.get('dataset') or not task.get('model'):
+        return None, dict(category='missing_metadata', reason='缺少数据集或模型名称')
+    group = (run.get('metrics') or {}).get(scope)
+    if not isinstance(group, dict):
+        return None, dict(category='missing_metrics', reason=f'没有 {scope} 指标')
+    values = [group.get(name) for name in ('MAE', 'MAPE', 'RMSE')]
+    if any(type(value) not in (int, float) or not math.isfinite(value) for value in values):
+        return None, dict(category='missing_metrics', reason=f'{scope} 的 MAE/MAPE/RMSE 不完整或不是有限数值')
+    mae, mape, rmse = values
+    mape *= 100
+    if not math.isfinite(mape):
+        return None, dict(category='missing_metrics', reason='MAPE 转为百分数后溢出')
+    return (mae, mape, rmse), None
+
+
+def audit_state(run):
+    """把审计记录归并为通过、未通过、缺失三态，供单元格来源与待补项共用。"""
+    meta = run.get('audit_meta')
+    passed = meta.get('passed') if isinstance(meta, dict) else None
+    if passed is True:
+        return 'passed'
+    if passed is False:
+        return 'failed'
+    return 'missing'
+
+
+def build_results(tasks, *, servers=(), horizon=-1):
+    """返回 Results、逐行来源和跳过原因；MAPE 比例转百分数且不聚合多次运行。"""
+    scope = metric_scope(horizon)
+    EvaluateResult, Result, Results, _ = _library()
+    results, sources, skipped = Results(), [], []
+    seen_runs = {}
+    for task in tasks:
+        runs = [run for run in task['runs'] if not servers or run['server_id'] in servers]
+        if not runs:
+            skipped.append({'task_id': task['task_id'], 'category': 'no_runs', 'reason': '没有匹配的运行'})
+        for run in runs:
+            identity = {'task_id': task['task_id'], 'run_id': run['run_id'], 'server_id': run['server_id']}
+            values, problem = admission(task, run, scope)
+            if problem:
+                skipped.append(dict(identity, status=run.get('status'), **problem))
+                continue
+            mae, mape, rmse = values
+            source = dict(identity, scope=scope, name=task.get('name'), model=task['model'], dataset=task['dataset'], seed=task.get('seed'), condition=task.get('condition'), run_tag=run.get('run_tag'), resumed_from=run.get('resumed_from'), status=run.get('status'), audit_meta=run.get('audit_meta'), audit_state=audit_state(run), result_path=run.get('result_path'), audit_path=run.get('audit_path'), config_path=run.get('config_path'), input_len=run.get('input_len'), output_len=run.get('output_len'), updated_at=run.get('updated_at'))
+            # SQLite 当前没有划分比例；未知窗口用 -1，绝不借用库的 12 步默认值。
+            source['split'] = None
+            signature = (source, mae, mape, rmse)
+            if run['run_id'] in seen_runs:
+                if seen_runs[run['run_id']] != signature:
+                    raise ValueError('同一 run_id 的来源或指标冲突：' + run['run_id'])
+                continue
+            seen_runs[run['run_id']] = signature
+            label = ' | '.join(str(value) for value in (
+                task['model'], task.get('condition') or task.get('name') or '未命名',
+                f"seed={task.get('seed')}", run['server_id'], run['run_id']))
+            window = lambda key: run[key] if type(run.get(key)) is int and run[key] > 0 else -1
+            results.append(Result(
+                model=label, dataset=task['dataset'], evaluateResult=EvaluateResult(mae, mape, rmse),
+                split='', inLen=window('input_len'), outLen=window('output_len'), horizon=horizon,
+                tags='BasicTS,board', source=json.dumps(source, ensure_ascii=False, sort_keys=True),
+            ))
+            sources.append(dict(source, display_name=label))
+    return results, sources, skipped
+
+
+def plan_coverage(tasks, plans, *, servers=(), horizon=-1):
+    """按计划统计参与对比的任务数与该范围内有完整指标的任务数，准入口径与导出完全一致。"""
+    scope = metric_scope(horizon)
+    by_task = {task['task_id']: task for task in tasks}
+    coverage = []
+    for plan in plans:
+        linked = [by_task[task_id] for task_id in plan.get('task_ids', ()) if task_id in by_task]
+        covered = 0
+        for task in linked:
+            runs = [run for run in task['runs'] if not servers or run['server_id'] in servers]
+            if any(admission(task, run, scope)[1] is None for run in runs):
+                covered += 1
+        coverage.append(dict(plan_id=plan['plan_id'], tasks=len(linked), covered=covered))
+    return coverage
+
+
+def pending_items(sources, skipped):
+    """合并被排除的运行与已进入对比但缺审计、归属待核对的运行，逐项标注类别、运行状态和原因。"""
+    pending = [dict(item) for item in skipped]
+    for source in sources:
+        identity = dict(task_id=source['task_id'], run_id=source['run_id'], server_id=source['server_id'], status=source.get('status'))
+        if source.get('status') == 'output_ambiguous':
+            pending.append(dict(identity, category='output_ambiguous', reason='输出归属待核对，指标未经人工确认归属'))
+        elif source.get('audit_state') != 'passed':
+            pending.append(dict(identity, category='missing_audit', reason='审计未通过' if source.get('audit_state') == 'failed' else '未登记审计通过记录'))
+    return pending
+
+
+def _load_tasks(db, *, root=None, servers=(), datasets=(), seeds=(), models=(), plans=(), default_by_plan=False):
+    """按计划关联与已有筛选取交集，保留请求计划的顺序并核对编号；0 表示全部计划。"""
+    from .task_store import is_legacy, select_tasks
+    from .plan_store import select_plans
+    if is_legacy(db):
+        raise ValueError('实验结果对比需要任务库；请先将旧扫描库迁移为任务库')
+    selected = []
+    available = {plan['plan_id']: plan for plan in select_plans(db)}
+    enabled = {key: plan for key, plan in available.items() if plan.get('include_in_comparison', True)}
+    if default_by_plan and available and not plans:
+        plans = ('0',)
+    if plans:
+        identities = []
+        for identity in dict.fromkeys(plans):
+            if identity == '0':
+                # 0 是当前库的全部计划别名，按库中顺序就地展开，显式编号仍排前面。
+                identities.extend(available)
+            else:
+                identities.append(identity)
+        for identity in dict.fromkeys(identities):
+            if identity not in available:
+                raise ValueError('计划不存在：' + identity)
+            if identity in enabled:
+                selected.append(enabled[identity])
+        if not selected:
+            raise ValueError('所选计划均未参与准确率对比')
+    tasks = select_tasks(db, servers, datasets, seeds, models, **({} if root is None else {'root': root}))
+    if selected:
+        identities = {identity for plan in selected for identity in plan['task_ids']}
+        tasks = [task for task in tasks if task['task_id'] in identities]
+    else:
+        excluded = {task_id for key in available.keys() - enabled.keys() for task_id in available[key]['task_ids']}
+        excluded.difference_update(task_id for plan in enabled.values() for task_id in plan['task_ids'])
+        tasks = [task for task in tasks if task['task_id'] not in excluded]
+    return tasks, selected
+
+
+def load_comparison(db, *, root=None, servers=(), datasets=(), seeds=(), models=(), horizon=-1, plans=(), default_by_plan=False):
+    """一次读取任务与计划，返回结果、来源、跳过项、每计划覆盖数和待补项；网页与 CLI 共用同一快照。"""
+    data = dict(scope=metric_scope(horizon))
+    tasks, data['plans'] = _load_tasks(db, root=root, servers=servers, datasets=datasets, seeds=seeds, models=models, plans=plans, default_by_plan=default_by_plan)
+    data['tasks'] = tasks
+    data['results'], data['sources'], data['skipped'] = build_results(tasks, servers=servers, horizon=horizon)
+    data['coverage'] = plan_coverage(tasks, data['plans'], servers=servers, horizon=horizon)
+    data['pending'] = pending_items(data['sources'], data['skipped'])
+    return data
+
+
+def load_results(db, *, root=None, servers=(), datasets=(), seeds=(), models=(), horizon=-1, plans=()):
+    """从任务库只读加载计划关联的结果对象，多个计划按任务并集取数。"""
+    data = load_comparison(db, root=root, servers=servers, datasets=datasets, seeds=seeds, models=models, horizon=horizon, plans=plans)
+    return data['results'], data['sources'], data['skipped']
+
+
+CUSTOM_METRICS = ('MAE', 'MAPE', 'RMSE')
+""" 自选运行并排展示的指标顺序；MAPE 与差值分别按百分数和百分点理解。 """
+
+
+def custom_comparison(tasks, *, runs=(), base=None):
+    """按运行编号整理自选对比：多 horizon 并排，只有 seed 一致时才计算候选减基准的差值。"""
+    index = {}
+    for task in tasks:
+        for run in task['runs']:
+            index[run['run_id']] = (task, run)
+    ids = list(dict.fromkeys(value for value in runs if value))
+    if not ids:
+        raise ValueError('请先选择要对比的运行')
+    missing = [dict(run_id=value, reason='运行不在任务库') for value in ids if value not in index]
+    present = [value for value in ids if value in index]
+    if not present:
+        raise ValueError('所选运行都不在任务库：' + '、'.join(ids))
+    base = base or present[0]
+    if base not in present:
+        raise ValueError('基准运行不在自选集合中：' + base)
+    keys = set()
+    for run_id in present:
+        keys.update(index[run_id][1].get('metrics') or {})
+    scopes = (['overall'] if 'overall' in keys else []) + [f'horizon_{number}' for number in sorted(int(key[8:]) for key in keys if re.fullmatch(r'horizon_\d+', str(key)))]
+    rows = []
+    for run_id in present:
+        task, run = index[run_id]
+        values, reasons = {}, {}
+        for scope in scopes:
+            pair, problem = admission(task, run, scope)
+            values[scope] = None if problem else dict(zip(CUSTOM_METRICS, pair))
+            if problem:
+                reasons[scope] = problem['reason']
+        rows.append(dict(run_id=run_id, task_id=task['task_id'], name=task.get('name'), model=task.get('model'), dataset=task.get('dataset'), condition=task.get('condition'), seed=task.get('seed'), server_id=run.get('server_id'), status=run.get('status'), audit_state=audit_state(run), input_len=run.get('input_len'), output_len=run.get('output_len'), run_tag=run.get('run_tag'), resumed_from=run.get('resumed_from'), result_path=run.get('result_path'), audit_path=run.get('audit_path'), config_path=run.get('config_path'), updated_at=run.get('updated_at'), values=values, reasons=reasons, baseline=run_id == base, paired=None, pair_reason=None, duplicate_seed=False, deltas={}))
+    base_row = next(row for row in rows if row['baseline'])
+    base_seed, base_values = base_row['seed'], base_row['values']
+    paired_seeds = {row['seed']: 0 for row in rows if not row['baseline'] and type(row['seed']) is int and type(base_seed) is int and row['seed'] == base_seed}
+    for row in rows:
+        if not row['baseline'] and type(row['seed']) is int and type(base_seed) is int and row['seed'] == base_seed:
+            paired_seeds[row['seed']] += 1
+    for row in rows:
+        if row['baseline']:
+            row['paired'] = True
+        elif type(row['seed']) is not int or type(base_seed) is not int:
+            row['paired'] = False
+            row['pair_reason'] = 'seed 未知，无法确认配对（候选 ' + str(row['seed']) + '，基准 ' + str(base_seed) + '）'
+        elif row['seed'] != base_seed:
+            row['paired'] = False
+            row['pair_reason'] = f"seed 不一致：候选 {row['seed']}，基准 {base_seed}"
+        else:
+            row['paired'] = True
+            row['duplicate_seed'] = paired_seeds[row['seed']] > 1
+        for scope in scopes:
+            if row['baseline'] or not row['paired']:
+                row['deltas'][scope] = None
+            elif row['values'].get(scope) and base_values.get(scope):
+                row['deltas'][scope] = {metric: row['values'][scope][metric] - base_values[scope][metric] for metric in CUSTOM_METRICS}
+            else:
+                row['deltas'][scope] = None
+    return dict(mode='custom', base=base, runs=rows, scopes=scopes, metrics=list(CUSTOM_METRICS), mape_unit='percent', missing=missing, note='MAPE 与 MAPE 差值分别按百分数和百分点展示；只有候选与基准 seed 一致时才计算差值，seed 未知或不一致时只列数值并单独提示。')
+
+
+def load_custom(db, *, runs=(), base=None):
+    """只读任务库取自选运行；页面与自选导出共用这一处口径。"""
+    from .task_store import is_legacy, select_tasks
+    if is_legacy(db):
+        raise ValueError('实验结果对比需要任务库；请先将旧扫描库迁移为任务库')
+    return custom_comparison(select_tasks(db), runs=runs, base=base)
+
+
+def _custom_rows(data):
+    """把自选对比压成长表：每行一个运行的一个 horizon，CSV 与 Excel 共用。"""
+    rows = []
+    for row in data['runs']:
+        for scope in data['scopes']:
+            values = row['values'].get(scope) or {}
+            deltas = row['deltas'].get(scope) or {}
+            rows.append(dict(run_id=row['run_id'], task_id=row['task_id'], dataset=row['dataset'], model=row['model'], condition=row['condition'], seed=row['seed'], server_id=row['server_id'], input_len=row['input_len'], output_len=row['output_len'], role='基准' if row['baseline'] else '候选', scope=scope, MAE=values.get('MAE'), MAPE=values.get('MAPE'), RMSE=values.get('RMSE'), paired='' if row['baseline'] else ('是' if row['paired'] else '否'), delta_MAE=deltas.get('MAE'), delta_MAPE_pp=deltas.get('MAPE'), delta_RMSE=deltas.get('RMSE'), reason=row['reasons'].get(scope) or (None if row['baseline'] or row['paired'] else row['pair_reason'])))
+    return rows
+
+
+def _custom_workbook(data):
+    """自选运行工作簿：数值页逐运行列出各 horizon，差值页只列已配对候选减基准。"""
+    from io import BytesIO
+    try:
+        from openpyxl import Workbook
+    except ImportError as exc:
+        raise ValueError('自选运行导出需要 openpyxl；请安装 "../llm_tfp[excel]"') from exc
+    workbook = Workbook()
+    values = workbook.active
+    values.title = 'values'
+    values.append(['run_id', 'task_id', 'dataset', 'model', 'condition', 'seed', 'server_id', 'input_len', 'output_len', 'role'] + [f'{scope}-{metric}' for scope in data['scopes'] for metric in data['metrics']])
+    for row in data['runs']:
+        values.append([row['run_id'], row['task_id'], row['dataset'], row['model'], row['condition'], row['seed'], row['server_id'], row['input_len'], row['output_len'], '基准' if row['baseline'] else '候选'] + [(row['values'].get(scope) or {}).get(metric) for scope in data['scopes'] for metric in data['metrics']])
+    deltas = workbook.create_sheet('deltas')
+    deltas.append(['run_id', 'seed', 'paired', 'pair_reason'] + [f'{scope}-Δ{metric}' for scope in data['scopes'] for metric in data['metrics']])
+    for row in data['runs']:
+        if row['baseline']:
+            continue
+        deltas.append([row['run_id'], row['seed'], '是' if row['paired'] else '否', row['pair_reason'] or ''] + [(row['deltas'].get(scope) or {}).get(metric) for scope in data['scopes'] for metric in data['metrics']])
+    deltas.column_dimensions['A'].width = 40
+    deltas.column_dimensions['D'].width = 46
+    buffer = BytesIO()
+    workbook.save(buffer)
+    workbook.close()
+    return buffer.getvalue()
+
+
+def export_custom(db, *, runs=(), base=None, fmt='xlsx'):
+    """导出自选运行：xlsx 分「数值」「差值」两页，csv 为长表，json 为完整自选快照。"""
+    data = load_custom(db, runs=runs, base=base)
+    if fmt == 'json':
+        return json.dumps(data, ensure_ascii=False, indent=2).encode('utf-8')
+    rows = _custom_rows(data)
+    if fmt == 'csv':
+        import csv
+        import io
+        buffer = io.StringIO()
+        writer = csv.DictWriter(buffer, fieldnames=list(rows[0]))
+        writer.writeheader()
+        writer.writerows(rows)
+        return ('\ufeff' + buffer.getvalue()).encode('utf-8')
+    if fmt == 'xlsx':
+        return _custom_workbook(data)
+    raise ValueError('自选运行导出仅支持 xlsx、csv 或 json')
+
+
+def _plan_sheets(plans):
+    """用计划编号生成合法且不区分大小写时仍唯一的 Excel sheet 名。"""
+    names, used = [], set()
+    for plan in plans:
+        base = re.sub(r'[\x00-\x1f\\/*?:\[\]]', '_', plan['plan_id'])[:31].strip("'") or 'plan'
+        name, suffix = base, 1
+        while name.casefold() in used or name.casefold() == 'history':
+            suffix += 1
+            ending = '-' + str(suffix)
+            name = base[:31 - len(ending)] + ending
+        used.add(name.casefold())
+        names.append(name)
+    return names
+
+
+def plan_groups(data):
+    """按计划拆分已加载的对比结果：保留标题、覆盖数、来源与逐计划跳过原因，逐计划导出与合并总表共用。"""
+    groups = []
+    if not data.get('plans'):
+        return groups
+    _, _, Results, _ = _library()
+    by_plan = {item['plan_id']: item for item in data['coverage']}
+    results, sources, skipped, tasks = data['results'], data['sources'], data['skipped'], data['tasks']
+    for plan, sheet_name in zip(data['plans'], _plan_sheets(data['plans'])):
+        pairs = [(result, row) for result, row in zip(results, sources) if row['task_id'] in plan['task_ids']]
+        plan_skipped = [row for row in skipped if row['task_id'] in plan['task_ids']]
+        if not any(task['task_id'] in plan['task_ids'] for task in tasks):
+            plan_skipped.append({'plan_id': plan['plan_id'], 'category': 'no_tasks', 'reason': '计划没有关联任务' if not plan['task_ids'] else '关联任务均不符合筛选条件'})
+        groups.append(dict(plan_id=plan['plan_id'], title=plan['title'], body=plan.get('body', ''), sheet_name=sheet_name, coverage=by_plan[plan['plan_id']], results=Results(results=[pair[0] for pair in pairs]), rows=[pair[1] for pair in pairs], skipped=plan_skipped))
+    return groups
+
+
+def merged_view(data):
+    """把所选计划合并成一张总表：来源标注所属计划、共享运行只出现一次、声明过的重复组给均值/SD/n。"""
+    from .comparison_layout import comparison_view, single_sheet_rules
+    if not data['sources']:
+        return None
+    factors, seeds = single_sheet_rules(plan_groups(data))
+    return comparison_view(data['results'], data['sources'], factors, seeds, single_sheet=True)
+
+
+def _write_excel(results, rows, output, to_excel, *, labels='compact', sheet_name='baselines', plan=None, merged_factors=None, merged_seeds=()):
+    """按方案并排各数据集指标，在每个数值的批注中保留原始运行身份。"""
+    from .comparison_layout import comparison_view, plan_rules
+    merged = merged_factors is not None
+    if labels == 'full':
+        view = results.dataset_view(list(dict.fromkeys(row['dataset'] for row in rows)))
+        to_excel(view, output, sheet_name=sheet_name)
+        if not merged:
+            return
+        by_name = {row['display_name']: row for row in rows}
+        sources = [{by_name[name]['dataset']: [by_name[name]]} for name in view.index]
+        label_count = 1
+    else:
+        factors, seeds = (merged_factors, merged_seeds) if merged else plan_rules(plan or {})
+        view, row_labels, sources = comparison_view(results, rows, factors, seeds, single_sheet=merged)
+        _write_labeled_view(to_excel, view, row_labels, output, sheet_name, seeds)
+        label_count = len(row_labels.columns)
+    from openpyxl import load_workbook
+    from openpyxl.comments import Comment
+    from openpyxl.styles import Alignment
+    from openpyxl.utils import get_column_letter
+    workbook = load_workbook(output)
+    try:
+        sheet = workbook.active
+        if merged:
+            plan_col = sheet.max_column + 1
+            sheet.merge_cells(start_row=1, end_row=2, start_column=plan_col, end_column=plan_col)
+            header = sheet.cell(1, plan_col, 'Plan')
+            header.font = copy(sheet['A1'].font)
+            header.alignment = copy(sheet['A1'].alignment)
+            header.border = copy(sheet['A1'].border)
+            sheet.column_dimensions[get_column_letter(plan_col)].width = 38
+        # 这里只设置本仓显示列的宽度；指标样式和表头继续由结果库负责。
+        widths = [min(46, sheet.column_dimensions[column].width) for column in ('A', 'B')[:label_count]]
+        for column, width in zip(('A', 'B'), widths):
+            sheet.column_dimensions[column].width = width
+        for cells, source_row in zip(sheet.iter_rows(min_row=3), sources):
+            lines = max(math.ceil(sum(1 if ord(char) < 128 else 2 for char in str(cell.value or '')) / max(1, width - 2)) for cell, width in zip(cells, widths))
+            sheet.row_dimensions[cells[0].row].height = max(18, lines * 16)
+            for cell in cells[:len(widths)]:
+                cell.alignment = Alignment(vertical='center', wrap_text=True)
+            if merged:
+                plans = sorted({p for entries in source_row.values() for row in entries for p in row.get('plan_ids', ())})
+                plan_cell = cells[plan_col - 1]
+                plan_cell.value = '\n'.join(plans)
+                plan_cell.data_type = 's'
+                plan_cell.alignment = Alignment(vertical='center', wrap_text=True)
+                sheet.row_dimensions[plan_cell.row].height = max(sheet.row_dimensions[plan_cell.row].height, 16 * sum(max(1, math.ceil(len(p) / 36)) for p in plans))
+            for cell, (dataset, metric) in zip(cells[label_count:], view.columns):
+                if cell.value is None or dataset not in source_row:
+                    continue
+                entries = source_row[dataset]
+                note = '\n'.join(f"{r['run_id']} | seed={r['seed']} | {r['server_id']} | input={r['input_len']} | output={r['output_len']}" for r in entries)
+                if merged:
+                    note += '\nPlan: ' + ', '.join(entries[0].get('plan_ids', ()))
+                cell.comment = Comment(note, 'BasicTS')
+                cell.comment.width = 550
+                cell.comment.height = 30 + 18 * (len(entries) + int(merged))
+                if metric == 'n':
+                    cell.number_format = '0'
+        workbook.save(output)
+    finally:
+        workbook.close()
+
+
+def _write_labeled_view(to_excel, view, row_labels, output, sheet_name, seeds):
+    """使用多列行标题写指标，旧版结果库提示升级。"""
+    try:
+        to_excel(view, output, sheet_name=sheet_name, row_labels=row_labels, best=None if seeds else 'min')
+    except TypeError as exc:
+        if 'unexpected keyword argument' in str(exc) and 'row_labels' in str(exc):
+            raise ValueError('llm_tfp 的 Excel 导出器需要更新；请运行 python -m pip install -e "../llm_tfp[excel]"，或暂用 --labels full') from exc
+        raise
+
+
+def _plan_workbook(groups, output, to_excel, *, labels='compact'):
+    """逐计划复用底层单表导出，再合并单元格、样式及冻结设置。"""
+    from openpyxl import Workbook, load_workbook
+    groups = [group for group in groups if len(group['results'])]
+    if not groups:
+        raise ValueError('所选计划均没有符合筛选条件的完整指标，未生成工作簿')
+    workbook = Workbook()
+    workbook.remove(workbook.active)
+    try:
+        for index, group in enumerate(groups):
+            sheet = workbook.create_sheet(group['sheet_name'])
+            temporary = output.parent / ('plan-' + str(index) + '.xlsx')
+            _write_excel(group['results'], group['rows'], temporary, to_excel, labels=labels, sheet_name=group['sheet_name'], plan=group)
+            source = load_workbook(temporary)
+            try:
+                original = source.active
+                for row in original:
+                    for cell in row:
+                        target = sheet.cell(cell.row, cell.column, cell.value)
+                        # 跨工作簿的样式编号不同，各组件按值复制以重新登记。
+                        target.font = copy(cell.font)
+                        target.fill = copy(cell.fill)
+                        target.border = copy(cell.border)
+                        target.alignment = copy(cell.alignment)
+                        target.protection = copy(cell.protection)
+                        target.number_format = cell.number_format
+                        target.data_type = cell.data_type
+                        if cell.comment:
+                            target.comment = copy(cell.comment)
+                for name, dimension in original.column_dimensions.items():
+                    sheet.column_dimensions[name] = copy(dimension)
+                for name, dimension in original.row_dimensions.items():
+                    sheet.row_dimensions[name] = copy(dimension)
+                for merged in original.merged_cells.ranges:
+                    sheet.merge_cells(str(merged))
+                sheet.freeze_panes = original.freeze_panes
+            finally:
+                source.close()
+                temporary.unlink(missing_ok=True)
+        workbook.save(output)
+    finally:
+        workbook.close()
+
+
+def _publish_default(staging, output):
+    """串行发布本次生成的文件，多文件更新失败时恢复已替换的文件。"""
+    files = sorted(staging.iterdir())
+    # 用临时区的 SQLite 文件获取跨进程锁，进程退出时系统释放锁。
+    key = sha256(bytes(output.resolve())).hexdigest()
+    lock = Path(tempfile.gettempdir()) / f'basicts-comparison-{key}.lock'
+    with closing(sqlite3.connect(lock, timeout=30)) as con:
+        con.execute('BEGIN IMMEDIATE')
+        if len(files) == 1:
+            files[0].replace(output / files[0].name)
+            return
+        backups = staging.parent / 'previous'
+        backups.mkdir()
+        published = []
+        try:
+            for source in files:
+                target = output / source.name
+                if target.exists() or target.is_symlink():
+                    shutil.copy2(target, backups / source.name, follow_symlinks=False)
+                source.replace(target)
+                published.append(target)
+        except OSError:
+            for target in reversed(published):
+                backup = backups / target.name
+                if backup.exists() or backup.is_symlink():
+                    backup.replace(target)
+                else:
+                    target.unlink()
+            raise
+
+
+def export_results(db, output=None, fmt='csv', *, root=None, servers=(), datasets=(), seeds=(), models=(), horizon=-1, plans=(), labels='compact', extras=(), single_sheet=False):
+    """默认在 exports 下刷新本次对比产物，指定其他路径时创建独立报告目录。"""
+    output = DEFAULT_EXPORTS if output is None else Path(output).expanduser()
+    shared = output.resolve() == DEFAULT_EXPORTS.resolve()
+    if fmt not in ('csv', 'xlsx', 'latex'):
+        raise ValueError('结果对比表仅支持 csv、xlsx 或 latex')
+    if single_sheet and fmt != 'xlsx':
+        raise ValueError('--single-sheet 仅用于 comparison Excel')
+    if labels not in ('compact', 'full') or (labels == 'full' and fmt != 'xlsx'):
+        raise ValueError('labels 仅支持 compact/full，完整标签仅用于 Excel 对比表')
+    extras = tuple(dict.fromkeys(extras))
+    if any(extra not in ('csv', 'json') for extra in extras):
+        raise ValueError('extras 仅支持 csv 或 json')
+    if not shared and (output.exists() or output.is_symlink()):
+        raise ValueError('导出目录已存在，拒绝覆盖：' + str(output))
+    data = load_comparison(db, root=root, servers=servers, datasets=datasets, seeds=seeds, models=models, horizon=horizon, plans=plans, default_by_plan=fmt == 'xlsx')
+    selected, results, sources, skipped = data['plans'], data['results'], data['sources'], data['skipped']
+    if not len(results) and (not selected or fmt != 'xlsx'):
+        reasons = '; '.join(dict.fromkeys(item['reason'] for item in skipped)) or '没有匹配任务'
+        raise ValueError('没有可导出的完整指标：' + reasons)
+    if single_sheet and not sources:
+        raise ValueError('所选计划均没有符合筛选条件的完整指标，未生成工作簿')
+    groups = plan_groups(data)
+    for group in groups:
+        group['sheet_name'] = 'comparison' if single_sheet else (None if fmt == 'xlsx' and not group['rows'] else group['sheet_name'])
+    from .comparison_layout import single_sheet_rules
+    merged_rules = single_sheet_rules(groups) if single_sheet else None
+    staging_parent = output if shared else output.parent
+    staging_parent.mkdir(parents=True, exist_ok=True)
+    # 临时目录构建成功后才交付，失败时不会留下半份报告。
+    with tempfile.TemporaryDirectory(prefix='.board-comparison-', dir=staging_parent) as temporary:
+        staging = Path(temporary) / 'report'
+        staging.mkdir()
+        if fmt == 'csv' or 'csv' in extras:
+            csv_path = staging / 'results.csv'
+            results.to_csv(csv_path, encoding='utf-8-sig')
+            # 兼容历史 CSV 约定：overall 的 horizon 留空；读取时还原为 -1。
+            if horizon == -1:
+                import csv
+                with csv_path.open(encoding='utf-8-sig', newline='') as stream:
+                    rows = list(csv.DictReader(stream))
+                with csv_path.open('w', encoding='utf-8-sig', newline='') as stream:
+                    writer = csv.DictWriter(stream, fieldnames=results.ORDERS)
+                    writer.writeheader()
+                    writer.writerows(dict(row, horizon='') for row in rows)
+        if 'json' in extras:
+            report = dict(scope=data['scope'], mape_unit='percent', rows=sources, skipped=skipped, pending=data['pending'], coverage=data['coverage'], note='原样展示已登记指标；未重新审计，不代表正式比较准入。未知 split 为空，未知窗口为 -1。')
+            if selected:
+                report['plans'] = [dict(plan_id=group['plan_id'], title=group['title'], sheet_name=group['sheet_name'], coverage=group['coverage'], rows=group['rows'], skipped=group['skipped']) for group in groups]
+            (staging / 'sources.json').write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding='utf-8')
+        dataset_names = list(dict.fromkeys(row['dataset'] for row in sources))
+        if fmt == 'xlsx':
+            *_, to_excel = _library()
+            try:
+                if single_sheet:
+                    _write_excel(results, sources, staging / 'comparison_merged.xlsx', to_excel, labels=labels, sheet_name='comparison', merged_factors=merged_rules[0], merged_seeds=merged_rules[1])
+                elif groups:
+                    _plan_workbook(groups, staging / 'comparison.xlsx', to_excel, labels=labels)
+                else:
+                    _write_excel(results, sources, staging / 'comparison.xlsx', to_excel, labels=labels)
+            except ImportError as exc:
+                raise ValueError('Excel 导出需要 openpyxl；请安装 "../llm_tfp[excel]"') from exc
+        elif fmt == 'latex':
+            # 标签中包含路径和下划线；作为 LaTeX 正文转义，原始 CSV 仍保留完整显示名。
+            escapes = {'\\': r'\textbackslash{}', '&': r'\&', '%': r'\%', '$': r'\$', '#': r'\#', '_': r'\_', '{': r'\{', '}': r'\}', '~': r'\textasciitilde{}', '^': r'\textasciicircum{}'}
+            for result in results:
+                result.model = re.sub(r'[\\&%$#_{}~^]', lambda match: escapes[match[0]], result.model)
+            text = results.to_latex_table(datasets=dataset_names, latex_bold_best=False)
+            (staging / 'comparison.tex').write_text(text, encoding='utf-8')
+        if shared:
+            _publish_default(staging, output)
+        else:
+            if output.exists() or output.is_symlink():
+                raise ValueError('导出目录已存在，拒绝覆盖：' + str(output))
+            staging.rename(output)
+    receipt = dict(output=str(output.resolve()), rows=len(sources), skipped=skipped, pending=data['pending'], coverage=data['coverage'], format=fmt, extras=list(extras))
+    if selected:
+        receipt['plans'] = [dict(plan_id=group['plan_id'], sheet_name=group['sheet_name'], coverage=group['coverage'], rows=len(group['rows'])) for group in groups if group['rows']]
+        receipt['skipped_plans'] = [dict(plan_id=group['plan_id'], coverage=group['coverage'], reasons=[row['reason'] for row in group['skipped']]) for group in groups if not group['rows']]
+    return receipt

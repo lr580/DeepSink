@@ -473,3 +473,27 @@
   - 一次 `import` 在一个事务中写入整批报告。扫描时指定 `--include-config` 可以保留可解析的配置字段，入库时剔除 `config_values`，保留常用索引及原配置文件位置。数据库采用 DELETE 日志模式；事务提交并关闭连接后可做本机备份，控制库不在服务器间共享。
 - Excel 和 CSV 共用六张导出表的列定义。CSV 使用 UTF-8 BOM。Excel 把超长文本拆到同一行的 `_part_2` 等续列，读取这些 JSON 字段时先按序拼接。纳秒时间戳以文本写入 Excel，以保留精度。[旧库导出](scan/legacy_db.py) · [共用格式写入](export.py)
 - 扫描记录用 `ScanRecord` 表示。当前导出使用 tasks、runs、metrics、plans、plan_tasks 五张表。运行归并规则见[任务提取器](scan/extract.py)。
+
+## 从 BasicTS 独立：迁移记录（2026-12-12）
+
+- 位置与边界
+  - 新仓在 BasicTS 工作区内：`board/`，BasicTS 根 `.gitignore` 忽略 `/board/`，两仓各自维护提交历史。
+  - 程序目录是 `board/`，包含 `deepsink/`（包）、`frontend/`、`adapters/basicts/`、`tests/`、`docs/`；研究工作区由 `DEEPSINK_WORKSPACE` 指定，默认 `board/` 的上级目录。
+  - 本机数据目录由 `DEEPSINK_HOME` 指定，默认 `board/.local/`：控制库 `db.sqlite3`、导出 `exports/`、采样材料 `scans/`、连接配置 `servers.json`；三者都不进 Git。
+- 代码
+  - 包名由 `scripts.board` 改为 `deepsink`，命令入口为 `deepsink`（`python -m deepsink`）；原 `python -m scripts.board.main` 不再维护。
+  - Web 入口 `deepsink web --port 8765`：`/api/*` 提供接口，`/files/*` 读研究工作区（计划正文里的结果、证据、协议），`/docs/*` 读本仓库 `docs/`。
+  - 服务器连接配置迁到 `board/.local/servers.json`，`servers.example.json` 只保留字段结构；`scripts/windows_sysu_ssh.sh` 随代码迁入本仓，BasicTS 的同名脚本改为转发。
+  - BasicTS 专属的迁移证据检查（计划原文、来源摘要、共享 baseline）从 `tests/docs_test` 迁到 `tests/test_basicts_entry_points.py`，缺本机控制库时跳过。
+- 数据
+  - 控制库用 SQLite backup 从 `scripts/board/db.sqlite3` 复制到 `board/.local/db.sqlite3`：`integrity_check` 为 ok，tasks 319、runs 296、metrics 668、plans 26、plan_tasks 169，与源库一致。
+  - `exports/` 随库迁到 `board/.local/exports/`；`docs/RESEARCH_BOARD.md` 快照由新库重新导出，页头标注 `board/.local/db.sqlite3`。
+  - 旧目录 `scripts/board/` 已移出 BasicTS 索引并在本机保留副本，仅作回查；不作为任何命令的入口。
+- 提交
+  - DeepSink：`a3017b6` 迁入控制库与调度；`7cb4193` 迁移通用测试；`b484cdc` 迁入前端、文档与梗图并改命令路径；`1a2ec52` 迁入 BasicTS 证据检查；本记录为收尾提交。
+  - BasicTS：`36db715` 更新入口、协议链接、SSH 包装器与 .gitignore；`daa04b0` 把旧实现与旧测试移出索引。
+- 核验
+  - `python -m unittest discover -s tests -t .`：220 项通过，8 项跳过。
+  - BasicTS `python -m unittest tests.docs_test.test_board_entry_points`：通过。
+  - 前端 `npm ci`、`npm test`、`npm run build`：通过。
+  - 同一控制库下新旧代码的 `/api/board` 与 `/api/comparison` 返回逐字节一致；两服现场采样、计划页与结果页在 5173 开发代理下冒烟通过。

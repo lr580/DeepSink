@@ -22,10 +22,25 @@ class BasictsEntryTests(unittest.TestCase):
         package = json.loads((folder / 'package.json').read_text(encoding='utf-8'))
         self.assertEqual(prepare_plans(self.db, mapping, root=self.root)['review'], [])
         plans = {plan['plan_id']: plan for plan in select_plans(self.db)}
+        merged = {}
+        for receipt_path in sorted((folder.parent).glob('plan_merge_*/receipt.json')):
+            receipt = json.loads(receipt_path.read_text(encoding='utf-8'))
+            before_path, history_path = receipt_path.parent / 'before.json', receipt_path.parent / 'history.md'
+            self.assertEqual(hashlib.sha256(before_path.read_bytes()).hexdigest(), receipt['before_sha256'])
+            self.assertEqual(hashlib.sha256(history_path.read_bytes()).hexdigest(), receipt['history_sha256'])
+            archived = {plan['plan_id']: plan for plan in json.loads(before_path.read_text(encoding='utf-8'))['plans']}
+            for group in receipt['groups']:
+                self.assertIn(group['target'], plans)
+                for source in group['sources']:
+                    merged[source] = archived[source]
+                    self.assertTrue(set(archived[source]['task_ids']) <= set(plans[group['target']]['task_ids']))
         for item in package['plans']:
             plan = item['plan']
-            self.assertIn(plan['plan_id'], plans)
-            self.assertEqual(plans[plan['plan_id']]['original_body'], plan['original_body'])
+            identity = plan['plan_id']
+            self.assertTrue(identity in plans or identity in merged, identity)
+            current = plans[identity] if identity in plans else merged[identity]
+            self.assertEqual(current['original_body'], plan['original_body'])
+            self.assertEqual(current['source_path'], plan['source_path'])
             self.assertEqual(hashlib.sha256(plan['original_body'].encode('utf-8')).hexdigest(), mapping['sources'][plan['source_path']]['sha256'])
         shared = select_plans(self.db, task_id='task-810bf5d1552c514fbe6b04c3e23525ad')
         self.assertTrue({'gla-scale', 'gla-reliability'} <= {plan['plan_id'] for plan in shared})

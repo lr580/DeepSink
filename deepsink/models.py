@@ -114,7 +114,7 @@ STATUS_LABELS = {
     'cache_preparing': '准备缓存',
     'cache_ready': '缓存就绪',
     'waiting_for_gpu': '等待 GPU',
-    'training_started': '采样时训练中',
+    'training_started': '训练中',
     'paused': '已暂停',
     'completed': '已完成',
     'failed': '失败',

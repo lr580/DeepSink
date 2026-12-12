@@ -44,7 +44,7 @@ class StatusLabelTests(unittest.TestCase):
             with self.subTest(value=value):
                 self.assertTrue(label)
                 self.assertFalse(label.isascii(), '状态标签应为中文')
-        self.assertEqual(status_label('training_started'), '采样时训练中')
+        self.assertEqual(status_label('training_started'), '训练中')
         self.assertEqual(status_label('future_phase'), 'future_phase')
         self.assertEqual(status_label(None), '未知')
 

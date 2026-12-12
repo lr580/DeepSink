@@ -1,0 +1,47 @@
+<script setup>
+import {computed,reactive,ref} from 'vue'
+import {Pencil,Trash2,Save,Layers} from 'lucide-vue-next'
+import {api,dateTime,hosts,matches,num,statusName} from './shared'
+import {renderMarkdown} from './markdown'
+import {mermaidDiagrams as vMermaid} from './diagrams'
+import {tip} from './tip'
+import CopyId from './CopyId.vue'
+import Tag from './Tag.vue'
+import Coverage from './Coverage.vue'
+import ComparisonRules from './ComparisonRules.vue'
+const vTip=tip
+const props=defineProps({plan:Object,tasks:Array,servers:Array})
+const emit=defineEmits(['saved','openTask','filterTasks','compare'])
+const mode=ref(props.plan?'view':'edit'),original=ref(false),busy=ref(false),error=ref(''),q=ref('')
+const source=computed(()=>props.plan?(original.value?props.plan.original_body:props.plan.body)||'':'')
+const rendered=computed(()=>renderMarkdown(source.value,(props.plan?(original.value?props.plan.original_link_base:props.plan.link_base):'.')||'.'))
+const form=reactive(props.plan?{...props.plan,task_ids:[...props.plan.task_ids]}:{plan_id:'',title:'',body:'',task_ids:[],started_at:'',status:'active',include_in_comparison:true})
+const choices=computed(()=>props.tasks.filter(t=>matches(q.value,t.name,t.task_id,t.dataset)))
+const linkedTasks=computed(()=>props.plan?props.plan.task_ids.map(id=>props.tasks.find(t=>t.task_id===id)||{task_id:id,missing:true,runs:[]}):[])
+const runCount=computed(()=>linkedTasks.value.reduce((count,task)=>count+(task.runs?.length||0),0))
+const auditState=run=>run.audit_meta&&run.audit_meta.passed===true?'passed':run.audit_meta&&run.audit_meta.passed===false?'failed':'missing'
+const auditName=value=>({passed:'审计 已通过',failed:'审计 未通过',missing:'审计 待核验'}[value])
+const auditTone=value=>value==='passed'?'green':value==='failed'?'amber':''
+const metricState=(task,run)=>{if(!task.dataset||!task.model)return'meta';const overall=run.metrics?.overall;return overall&&['MAE','MAPE','RMSE'].every(key=>typeof overall[key]==='number'&&Number.isFinite(overall[key]))?'ok':'metrics'}
+const metricText=(task,run)=>{const state=metricState(task,run);return state==='meta'?'缺元数据（数据集或模型未登记）':state==='metrics'?'缺指标':'MAE '+num(run.metrics.overall.MAE)+' · MAPE '+num(run.metrics.overall.MAPE*100)+'%'}
+const sampled=run=>{const found=(props.servers||[]).find(s=>s.server_id===run.server_id);return found?.last_scan_finished_at?dateTime(found.last_scan_finished_at):'—'}
+async function submit(remove=false){
+  busy.value=true; error.value=''
+  try{
+    await api('plans/'+(remove?'delete':props.plan?'update':'create'),{...form,started_at:form.started_at||null})
+    emit('saved')
+  }catch(e){error.value=e.message}finally{busy.value=false}
+}
+</script>
+<template><p v-if="error" class="error" role="alert">{{error}}</p>
+<template v-if="mode==='view'"><div class="detail-title"><div><small>计划名称</small><h3>{{plan.title}}</h3></div></div><dl class="facts"><dt>计划编号</dt><dd><CopyId :value="plan.plan_id"/></dd><dt>状态</dt><dd><Tag :value="plan.status"/></dd><dt>实际开始</dt><dd>{{plan.started_at||'—'}}</dd><dt>关联任务</dt><dd>{{plan.task_ids.length}} 项</dd><dt>对比覆盖</dt><dd><Coverage :plan="plan" @compare="id=>emit('compare',id)"/></dd><dt>更新时间</dt><dd>{{plan.updated_at?dateTime(plan.updated_at):'—'}}</dd><dt>来源文档</dt><dd>{{plan.source_path||'—'}}</dd></dl><div class="toolbar"><div class="seg inline"><button :class="{on:!original}" v-tip="'查看当前可编辑正文'" @click="original=false">当前正文</button><button :class="{on:original}" v-tip="'查看首次录入的原文，创建后不会变化'" @click="original=true">首次原文</button></div><button @click="mode='edit'" v-tip="'切换为编辑表单，可改标题、状态、正文与关联任务'"><Pencil/>编辑</button><button @click="$emit('filterTasks',plan.plan_id)" v-tip="'打开实验任务页，只显示参加这份计划的任务（来源是计划与任务库的关联），地址带 plan 参数，刷新后仍保持'"><Layers/>查看关联任务 ({{plan.task_ids.length}})</button><button @click="mode='delete'" class="icon danger" aria-label="删除计划" v-tip="'删除计划及其任务关联，实验任务本身保留'"><Trash2/></button></div>
+<div v-if="source" class="body-text markdown" v-mermaid v-html="rendered"></div><p v-else class="muted">暂无正文</p>
+<h3>对比规则预览</h3><ComparisonRules :plan="plan"/>
+<details class="other linked"><summary>关联任务与运行（{{linkedTasks.length}} 项任务 · {{runCount}} 条运行）</summary><p class="muted">逐条来自计划与任务的关联（plan_tasks）和任务库里的运行记录；缺指标的运行单独标注，不影响同块其它行。审计未登记统一标「待核验」。</p>
+<div class="linked-task" v-for="t in linkedTasks" :key="t.task_id"><div class="linked-head" v-if="t.missing"><b>{{t.task_id}}</b><span class="muted">任务已不在当前任务库，关联仍保留</span></div><div class="linked-head" v-else><button class="link" v-tip="'打开任务详情'" @click="emit('openTask',t.task_id)">{{t.name}}</button><Tag :value="t.status"/><span class="muted">{{t.dataset||'—'}} · Seed {{t.seed??'—'}}</span></div>
+<p class="muted" v-if="!t.runs?.length">没有运行记录</p>
+<div class="run-line" v-for="r in t.runs" :key="r.run_id"><button class="link" v-tip="'打开该运行所在任务详情'" @click="emit('openTask',t.task_id,r.run_id)">{{r.run_id}}</button><Tag :value="r.status"/><span class="tag" :class="auditTone(auditState(r))" v-tip="'审计结论来自运行的 audit_meta.passed，与是否有指标是两件事'">{{auditName(auditState(r))}}</span><span :class="metricState(t,r)==='ok'?'':'error'">{{metricText(t,r)}}</span><span class="muted">轮次 {{r.epoch??'—'}} / {{r.epoch_budget??'—'}}</span><span class="muted">{{hosts[r.server_id]||r.server_id||'—'}}</span><span class="muted">采样 {{sampled(r)}}</span><span class="muted">日志 <code>{{r.log_path||'—'}}</code></span><span class="muted">原件 <code>{{r.result_path||'—'}}</code></span><span class="muted" v-if="r.audit_path">审计 <code>{{r.audit_path}}</code></span></div></div>
+<p v-if="!linkedTasks.length" class="muted">尚未关联任务</p></details></template>
+<form v-if="mode==='edit'" @submit.prevent="submit()"><div class="fields"><label>计划编号<input v-model.trim="form.plan_id" :disabled="!!plan" required></label><label>状态<select v-model="form.status"><option v-for="v in ['active','closed']" :value="v">{{statusName(v)}}</option></select></label><label class="span">标题<input v-model.trim="form.title" required></label><label>实际开始时间<input v-model="form.started_at" placeholder="YYYY-MM-DD 或带时区的时间"></label><label class="check"><input type="checkbox" v-model="form.include_in_comparison">参与准确率对比</label><label class="span">计划正文<textarea v-model="form.body" rows="8"></textarea></label></div>
+<h3>关联任务 <span class="count">{{form.task_ids.length}}</span></h3><input class="wide" v-model="q" placeholder="搜索可关联的任务"><div class="pick-list"><label v-for="t in choices" :key="t.task_id"><input type="checkbox" v-model="form.task_ids" :value="t.task_id">{{t.name}} <small>{{t.dataset}}</small></label></div><div class="actions"><button class="primary" :disabled="busy"><Save/>保存计划</button></div></form>
+<template v-if="mode==='delete'"><h3>删除「{{plan.title}}」？</h3><p>将删除计划原文、当前正文和 {{plan.task_ids.length}} 条任务关联。实验任务与运行记录仍可独立查询。</p><div class="actions"><button @click="mode='view'">取消</button><button class="delete" :disabled="busy" @click="submit(true)"><Trash2/>确认删除计划</button></div></template></template>

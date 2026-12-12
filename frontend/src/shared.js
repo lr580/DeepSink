@@ -1,0 +1,97 @@
+const hint = '请确认本机看板后端仍在运行：python -m scripts.board.frontend'
+export async function api(path, data) {
+  const options = data === undefined ? {} : {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(data)}
+  let response
+  try { response = await fetch('/api/' + path, options) } catch (e) { throw Error('接口 /api/' + path + ' 无法连接：' + hint) }
+  const raw = await response.text().catch(() => '')
+  let result = null
+  if (raw.trim()) { try { result = JSON.parse(raw) } catch (e) { result = null } }
+  if (!response.ok) { const cause = result?.error || (raw.trim() ? raw.trim().slice(0, 200) : '响应为空，可能是本地服务未启动或代理转发失败'); throw Error('接口 /api/' + path + ' 请求失败（HTTP ' + response.status + '）：' + cause) }
+  if (result === null) throw Error('接口 /api/' + path + ' 返回了空响应或非 JSON 内容（HTTP ' + response.status + '）：' + hint)
+  return result
+}
+
+export const hosts = {new:'新服务器', old:'旧服务器'}
+let statusLabels = {}
+export const setStatusLabels = value => { statusLabels = value || {} }
+export const statusName = s => s ? (statusLabels[s] || s) : '未知'
+// 蓝色仅由现场确认的进程使用，入库状态本身不能证明进程仍在运行。
+export const statusTone = s => ['active','completed','audit_passed','metrics_available'].includes(s) ? 'green' : ['failed','output_ambiguous','paused'].includes(s) ? 'amber' : ''
+export const dateTime = s => s ? new Date(s).toLocaleString('zh-CN', {hour12:false}) : '—'
+export const num = n => typeof n === 'number' ? n.toLocaleString('en-US',{maximumFractionDigits:4}) : '—'
+export const latest = t => t.runs.at(-1) || {}
+export const matches = (term, ...values) => values.some(v => String(v ?? '').toLowerCase().includes(term.trim().toLowerCase()))
+export const isWaiting = run => ['queued','queued_after','cache_ready','waiting_for_gpu'].includes(run.status)
+
+// 同一任务同时留有执行记录和手工位置时只计一次；已执行的任务优先计入执行中。
+export function queueSummary(active, manualIds) {
+  const key = row => row.task_id || row.key
+  const running = new Set(active.filter(row => !isWaiting(row)).map(key))
+  const waiting = new Set([...active.filter(isWaiting).map(key), ...manualIds].filter(id => !running.has(id)))
+  return {running:running.size, waiting:waiting.size, total:new Set([...running, ...waiting]).size}
+}
+
+function fallbackCopy(text) {
+  const area = document.createElement('textarea')
+  area.value = text
+  area.style.position = 'fixed'
+  area.style.top = '-1000px'
+  document.body.appendChild(area)
+  area.focus()
+  area.select()
+  const done = document.execCommand('copy')
+  area.remove()
+  if (!done) throw Error('复制失败')
+}
+
+export async function copyText(text) {
+  try {
+    if (navigator.clipboard?.writeText) await navigator.clipboard.writeText(text)
+    else fallbackCopy(text)
+  } catch (e) {
+    fallbackCopy(text)
+  }
+}
+
+export function activeTasks(board, live) {
+  const phases = new Set(['queued','queued_after','cache_preparing','cache_ready','waiting_for_gpu','training_started'])
+  const running = new Set(['training_started','cache_preparing'])
+  const tasks = new Map(board.tasks.map(t => [t.task_id, t]))
+  const rows = new Map()
+  for (const task of board.tasks) {
+    const run = latest(task)
+    if (!phases.has(run.status)) continue
+    const sampled_at = board.servers.find(s => s.server_id === run.server_id)?.last_scan_finished_at
+    const key = run.server_id + ':' + task.task_id
+    rows.set(key, {...run, key, task_id:task.task_id, name:task.name, sampled_at, recorded_at:sampled_at, pids:[], gpus:[], confirmed:false, stale:false})
+  }
+  for (const [host, sample] of Object.entries(live)) {
+    const scanned = board.servers.find(s => s.server_id === host)?.last_scan_finished_at
+    const linked = new Set()
+    for (const proc of sample.processes || []) {
+      if (!proc.training) continue
+      const task = tasks.get(proc.task_id)
+      const run = task?.runs.find(r => r.run_id === proc.run_id) || {}
+      if (sample.error && task && Date.parse(scanned) >= Date.parse(sample.sampled_at)) continue
+      const key = host + ':' + (proc.task_id || proc.pid)
+      const row = rows.get(key) || {...run, key, task_id:proc.task_id, run_id:proc.run_id, name:proc.name || proc.config || proc.proc || proc.entry, server_id:host, recorded_at:scanned, pids:[], gpus:[]}
+      row.started_at = proc.started_at || row.started_at || ''
+      // 归属无法唯一确定时只保留进程事实，不继承任何运行状态与轮次。
+      row.status = proc.ambiguous ? 'output_ambiguous' : proc.phase || 'training_started'
+      row.ambiguous = proc.ambiguous || ''
+      row.pids.push(proc.pid)
+      row.gpus = [...new Set([...row.gpus, ...(proc.gpus || [])])].sort((a,b) => a-b)
+      row.sampled_at = sample.sampled_at
+      row.confirmed = !sample.error && !proc.ambiguous
+      row.stale = !!sample.error
+      rows.set(key, row)
+      linked.add(key)
+    }
+    // 采样成功（或沿用上次成功样本）时，该服已无对应进程的训练行不再算作活跃。
+    if (!sample.error || sample.sampled_at) {
+      for (const [key, row] of rows) if (row.server_id === host && running.has(row.status) && !linked.has(key)) rows.delete(key)
+    }
+    if (sample.error) for (const row of rows.values()) if (row.server_id === host) { row.stale = true; row.confirmed = false }
+  }
+  return [...rows.values()]
+}

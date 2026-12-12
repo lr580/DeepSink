@@ -1,0 +1,146 @@
+<script setup>
+import {computed,nextTick,reactive,ref,watch} from 'vue'
+import {ArrowDownUp,ChevronDown,Search} from 'lucide-vue-next'
+import {api,hosts,matches,num,statusName} from './shared'
+import {tip} from './tip'
+import Tag from './Tag.vue'
+import ComparisonRules from './ComparisonRules.vue'
+const vTip=tip
+const props=defineProps({board:Object,revision:Number,initialQuery:Object})
+const emit=defineEmits(['openTask','openPlan','navigate'])
+const q=props.initialQuery||{}
+const mode=ref(q.mode==='runs'||q.scope==='runs'?'runs':q.mode==='all'?'all':q.mode==='custom'?'custom':'plan')
+const f=reactive({plan:q.plan||'',dataset:q.dataset||'',horizon:String(q.horizon||'-1'),server:q.server||''})
+// null 表示全部参与对比的计划；数组表示显式勾选；'-' 是「清空后没有计划」的 URL 标记。
+const picked=ref(q.plans==='-'?[]:q.plans?String(q.plans).split(',').filter(Boolean):null)
+const term=ref(''),planTerm=ref(''),state=ref(''),sort=ref({col:-1,dir:1}),cell=ref(null),exporting=ref(false)
+const result=ref({columns:[],rows:[],skipped:[],pending:[],coverage:[],scope:'overall'})
+const busy=ref(false),error=ref('')
+// 自选运行：runs 为选中集合，base 为基准，null 的 customScopes 表示并排全部 horizon。
+const customRuns=ref(String(q.runs||'').split(',').filter(Boolean)),customBase=ref(q.base||''),customScopes=ref(mode.value!=='custom'||!q.horizon||q.horizon==='all'?null:q.horizon==='none'?[]:String(q.horizon).split(',').filter(Boolean)),customView=ref('delta'),runTerm=ref('')
+const baseId=computed(()=>customRuns.value.includes(customBase.value)?customBase.value:(customRuns.value[0]||''))
+const custom=ref({mode:'custom',base:'',runs:[],scopes:[],missing:[],note:''}),customBusy=ref(false),customError=ref('')
+const options=k=>[...new Set(props.board.tasks.map(t=>t[k]).filter(v=>v!=null))].sort((a,b)=>String(a).localeCompare(String(b),undefined,{numeric:true}))
+const horizons=computed(()=>[...new Set(props.board.tasks.flatMap(t=>t.runs.flatMap(r=>Object.keys(r.metrics||{}))).filter(k=>/^horizon_\d+$/.test(k)).map(k=>Number(k.slice(8))))].sort((a,b)=>a-b))
+const comparisonPlans=computed(()=>props.board.plans.filter(p=>p.include_in_comparison!==false))
+const directory=computed(()=>comparisonPlans.value.filter(p=>matches(planTerm.value,p.title,p.plan_id)&&(!state.value||p.status===state.value)))
+const scopePlans=computed(()=>picked.value===null?comparisonPlans.value:comparisonPlans.value.filter(p=>picked.value.includes(p.plan_id)))
+const scopeTasks=computed(()=>new Set(scopePlans.value.flatMap(p=>p.task_ids)).size)
+const planPicked=id=>picked.value===null||picked.value.includes(id)
+function togglePlan(id){const ids=new Set(scopePlans.value.map(p=>p.plan_id));if(ids.has(id))ids.delete(id);else ids.add(id);picked.value=comparisonPlans.value.map(p=>p.plan_id).filter(v=>ids.has(v))}
+const plan=computed(()=>props.board.plans.find(p=>p.plan_id===f.plan))
+const planTasks=computed(()=>plan.value?props.board.tasks.filter(t=>plan.value.task_ids.includes(t.task_id)):[])
+const planDatasets=computed(()=>[...new Set(planTasks.value.map(t=>t.dataset).filter(Boolean))])
+const planServers=computed(()=>[...new Set(planTasks.value.flatMap(t=>t.runs.map(r=>r.server_id)).filter(Boolean))])
+const planSeeds=computed(()=>[...new Set(planTasks.value.map(t=>t.seed).filter(v=>v!=null))].sort((a,b)=>a-b))
+const planCoverage=computed(()=>(result.value.coverage||[]).find(c=>c.plan_id===f.plan))
+const scopeName=computed(()=>result.value.scope==='overall'?'Overall':String(result.value.scope||'').replace('horizon_','Horizon '))
+const hostName=id=>hosts[id]||id||'—'
+const auditName=s=>({passed:'审计可支撑',failed:'审计未通过',missing:'未登记审计'}[s]||'未登记审计')
+const windowText=s=>'输入 '+(s.input_len??'—')+' / 输出 '+(s.output_len??'—')
+function fallback(){if(mode.value==='plan'&&!f.plan&&comparisonPlans.value.length)f.plan=(comparisonPlans.value.find(p=>p.status==='active')||comparisonPlans.value[0]).plan_id}
+let syncing=false
+function applyQuery(next){syncing=true;const target=next.mode==='runs'||next.scope==='runs'?'runs':next.mode==='all'?'all':next.mode==='custom'?'custom':'plan';mode.value=target;f.plan=next.plan||'';f.dataset=next.dataset||'';f.server=next.server||'';if(target==='custom'){customRuns.value=String(next.runs||'').split(',').filter(Boolean);customBase.value=next.base||'';customScopes.value=!next.horizon||next.horizon==='all'?null:next.horizon==='none'?[]:String(next.horizon).split(',').filter(Boolean)}else f.horizon=String(next.horizon||'-1');picked.value=next.plans==='-'?[]:next.plans?String(next.plans).split(',').filter(Boolean):null;syncing=false;fallback()}
+watch(()=>props.initialQuery,next=>{if(next)applyQuery(next)})
+watch([comparisonPlans,mode],()=>fallback(),{immediate:true})
+watch([()=>f.plan,directory],async()=>{await nextTick();document.querySelector('.plan-dir .plan-item.on')?.scrollIntoView({block:'nearest'})})
+const paramsOf=()=>mode.value==='runs'?{mode:'runs',server:f.server,dataset:f.dataset}:mode.value==='custom'?{mode:'custom',runs:customRuns.value.join(','),base:baseId.value,horizon:customScopes.value===null?'all':(customScopes.value.join(',')||'none'),dataset:f.dataset,server:f.server}:mode.value==='all'?{mode:'all',plans:picked.value===null?'':(picked.value.join(',')||'-'),horizon:f.horizon,dataset:f.dataset,server:f.server}:{mode:'plan',plan:f.plan,horizon:f.horizon,dataset:f.dataset}
+watch([mode,()=>f.plan,()=>f.horizon,()=>f.dataset,()=>f.server,()=>picked.value===null?'*':picked.value.join(','),()=>customRuns.value.join(','),()=>baseId.value,()=>customScopes.value===null?'*':customScopes.value.join(',')],()=>{if(!syncing)emit('navigate','results',paramsOf())})
+let sequence=0
+const emptyResult=()=>({columns:[],rows:[],skipped:[],pending:[],coverage:[],scope:'overall'})
+watch([mode,()=>f.plan,()=>f.horizon,()=>f.dataset,()=>f.server,()=>picked.value===null?'*':picked.value.join(','),()=>props.revision],async()=>{
+  if(mode.value==='runs'||mode.value==='custom')return
+  const id=++sequence
+  if((mode.value==='plan'&&!f.plan)||(mode.value==='all'&&!scopePlans.value.length)){result.value=emptyResult();return}
+  busy.value=true;error.value=''
+  try{
+    const query=mode.value==='all'?new URLSearchParams({mode:'all',horizon:f.horizon}):new URLSearchParams({plan:f.plan,horizon:f.horizon})
+    if(f.dataset)query.set('dataset',f.dataset)
+    if(mode.value==='all'&&f.server)query.set('server',f.server)
+    if(mode.value==='all'&&picked.value!==null)query.set('plans',picked.value.join(',')||'-')
+    const next=await api('comparison?'+query)
+    if(id===sequence){result.value=next;sort.value={col:-1,dir:1};cell.value=null}
+  }catch(e){if(id===sequence){error.value=e.message;result.value=emptyResult()}}finally{if(id===sequence)busy.value=false}
+},{immediate:true})
+const scopeLabel=s=>s==='overall'?'Overall':'Horizon '+String(s).replace('horizon_','')
+const shownScopes=computed(()=>custom.value.scopes.filter(s=>customScopes.value===null||customScopes.value.includes(s)))
+const customColumns=computed(()=>shownScopes.value.flatMap(scope=>['MAE','MAPE','RMSE'].map(metric=>[scope,metric])))
+const customBaseRow=computed(()=>custom.value.runs.find(row=>row.baseline))
+const unpaired=computed(()=>custom.value.runs.filter(row=>!row.baseline&&!row.paired))
+const baseGaps=computed(()=>{const row=customBaseRow.value;return row?shownScopes.value.filter(scope=>!row.values?.[scope]).map(scope=>({scope,reason:row.reasons?.[scope]||'缺该 horizon 指标'})):[]})
+const runOptions=computed(()=>props.board.tasks.flatMap(t=>t.runs.map(r=>({task:t,run:r}))).filter(({task,run})=>(!f.server||run.server_id===f.server)&&(!f.dataset||task.dataset===f.dataset)&&matches(runTerm.value,task.name,run.run_id,task.model,task.dataset)).sort((a,b)=>Number(customRuns.value.includes(b.run.run_id))-Number(customRuns.value.includes(a.run.run_id))).slice(0,200))
+function toggleRun(id){const ids=new Set(customRuns.value);if(ids.has(id))ids.delete(id);else ids.add(id);customRuns.value=[...ids];if(!customRuns.value.includes(customBase.value))customBase.value=customRuns.value[0]||''}
+function setBase(id){if(!customRuns.value.includes(id))customRuns.value=[...customRuns.value,id];customBase.value=id}
+function addRun(id){if(id&&!customRuns.value.includes(id))toggleRun(id)}
+function clearRuns(){customRuns.value=[];customBase.value=''}
+function toggleScope(scope){const ids=new Set(shownScopes.value);if(ids.has(scope))ids.delete(scope);else ids.add(scope);customScopes.value=custom.value.scopes.filter(s=>ids.has(s))}
+function customCell(row,scope,metric){if(customView.value==='value')return row.values?.[scope]?.[metric]??null;if(row.baseline)return null;const delta=row.deltas?.[scope];return delta?delta[metric]:null}
+function customCellText(row,scope,metric){if(customView.value==='delta'&&row.baseline)return '基准';const value=customCell(row,scope,metric);if(typeof value!=='number')return '—';return customView.value==='delta'?(value>0?'+':'')+num(value):num(value)}
+function customTip(row,scope){const parts=[auditName(row.audit_state)];if(row.values?.[scope])parts.push('MAE '+num(row.values[scope].MAE)+' · MAPE '+num(row.values[scope].MAPE)+'% · RMSE '+num(row.values[scope].RMSE));if(row.reasons?.[scope])parts.push(row.reasons[scope]);if(!row.baseline&&!row.paired)parts.push(row.pair_reason);return parts.join(' · ')}
+function rowGaps(row){return shownScopes.value.filter(scope=>!row.values?.[scope])}
+let customSequence=0
+watch([mode,()=>customRuns.value.join(','),()=>baseId.value,()=>props.revision],async()=>{
+  if(mode.value!=='custom')return
+  const id=++customSequence
+  if(!customRuns.value.length){custom.value={mode:'custom',base:'',runs:[],scopes:[],missing:[],note:''};customError.value='';return}
+  customBusy.value=true;customError.value=''
+  try{
+    const query=new URLSearchParams({mode:'custom',runs:customRuns.value.join(',')})
+    if(baseId.value)query.set('base',baseId.value)
+    const next=await api('comparison?'+query)
+    if(id===customSequence)custom.value=next
+  }catch(e){if(id===customSequence){customError.value=e.message;custom.value={mode:'custom',base:'',runs:[],scopes:[],missing:[],note:''}}}finally{if(id===customSequence)customBusy.value=false}
+},{immediate:true})
+const labels=computed(()=>Object.keys(result.value.rows[0]?.label||{}))
+const rows=computed(()=>{
+  const items=result.value.rows.filter(r=>matches(term.value,...Object.values(r.label)))
+  const {col,dir}=sort.value
+  return col<0?items:items.sort((a,b)=>a.values[col]==null?1:b.values[col]==null?-1:dir*(a.values[col]-b.values[col]))
+})
+function order(i){sort.value={col:i,dir:sort.value.col===i?-sort.value.dir:1};cell.value=null}
+const toggle=(ri,ci)=>{cell.value=cell.value&&cell.value.row===ri&&cell.value.col===ci?null:{row:ri,col:ci}}
+const activeSources=computed(()=>{if(!cell.value)return null;const row=rows.value[cell.value.row];const column=result.value.columns[cell.value.col];const dataset=column?column[0]:'';return row&&dataset?{dataset,items:row.sources?.[dataset]||[]}:null})
+const pendingGroups=computed(()=>{const order=[['missing_metrics','缺指标'],['missing_audit','缺审计'],['output_ambiguous','归属待核对'],['missing_metadata','缺元数据'],['no_runs','没有运行']];const items=result.value.pending||[];return order.map(([key,label])=>({key,label,items:items.filter(item=>item.category===key)})).filter(group=>group.items.length)})
+const pendingTotal=computed(()=>(result.value.pending||[]).length)
+const runRows=computed(()=>props.board.tasks.flatMap(t=>t.runs.map(r=>({task:t,run:r}))).filter(({task,run})=>(!f.server||run.server_id===f.server)&&(!f.dataset||task.dataset===f.dataset)&&matches(term.value,task.name,run.run_id,task.dataset,task.model)))
+const exportFormats=computed(()=>mode.value==='custom'?[['custom','差值 Excel（数值页 + 差值页）'],['csv','逐运行 CSV'],['json','来源 JSON']]:[['plan','逐计划 Excel（每份计划一个 sheet）'],['merged','合并 Excel（一张总表）'],['csv','逐运行 CSV'],['json','来源 JSON'],['latex','LaTeX 表格']])
+const exportScope=computed(()=>{if(mode.value==='custom')return '当前范围：自选 '+customRuns.value.length+' 条运行 · 基准 '+(baseId.value||'未选择')+' · 全部可用预测步 · MAPE 差值按百分点';const range=mode.value==='all'?(picked.value===null?'全部参与对比的计划（'+comparisonPlans.value.length+' 份）':scopePlans.value.length?scopePlans.value.map(p=>p.title).join('、'):'未选择计划'):(plan.value?plan.value.title+'（'+plan.value.plan_id+'）':'未选择计划');return '当前范围：'+range+' · '+scopeName.value+' · 数据集 '+(f.dataset||'全部')+' · 服务器 '+(f.server?hostName(f.server):'全部')})
+function exportQuery(format){if(mode.value==='custom'){const query=new URLSearchParams({mode:'custom',format,runs:customRuns.value.join(',')});if(baseId.value)query.set('base',baseId.value);return query}const query=new URLSearchParams({mode:mode.value,format,horizon:f.horizon});if(f.dataset)query.set('dataset',f.dataset);if(f.server&&mode.value!=='plan')query.set('server',f.server);if(mode.value==='all'){if(picked.value!==null)query.set('plans',picked.value.join(',')||'-')}else query.set('plan',f.plan);return query}
+async function download(format){
+  if(exporting.value||(mode.value==='plan'&&!f.plan)||(mode.value==='all'&&!scopePlans.value.length)||(mode.value==='custom'&&!customRuns.value.length))return
+  exporting.value=true
+  try{
+    const response=await fetch('/api/export?'+exportQuery(format))
+    if(!response.ok){let cause='HTTP '+response.status;try{cause=JSON.parse(await response.text()).error||cause}catch(e){}throw Error(cause)}
+    const blob=await response.blob()
+    const match=/filename="([^"]+)"/.exec(response.headers.get('Content-Disposition')||'')
+    const link=document.createElement('a');link.href=URL.createObjectURL(blob);link.download=match?match[1]:'comparison';document.body.appendChild(link);link.click();link.remove();setTimeout(()=>URL.revokeObjectURL(link.href),10000)
+  }catch(e){error.value='导出失败：'+e.message}finally{exporting.value=false}
+}
+</script>
+<template><div class="seg inline mode"><button :class="{on:mode==='plan'}" v-tip="'按计划查看指标矩阵：左侧选计划，右侧看该计划的对比表'" @click="mode='plan'">按计划看</button><button :class="{on:mode==='all'}" v-tip="'跨计划总表：把所选范围内的计划合并成一张矩阵；同一运行只计一次，来源里标明所属计划'" @click="mode='all'">跨计划总表</button><button :class="{on:mode==='runs'}" v-tip="'按运行记录查看：逐条运行列出状态、轮次与结果'" @click="mode='runs'">运行记录</button><button :class="{on:mode==='custom'}" v-tip="'自选运行：从任务库挑运行并指定基准，按同 seed 配对后看候选 − 基准的差值'" @click="mode='custom'">自选运行</button></div>
+<template v-if="mode==='runs'"><div class="filters"><label class="search"><Search/><input v-model="term" placeholder="搜索任务、运行编号或数据集"></label><select v-model="f.server" aria-label="服务器"><option value="">服务器</option><option v-for="(v,k) in hosts" :value="k">{{v}}</option></select><select v-model="f.dataset" aria-label="数据集"><option value="">数据集</option><option v-for="v in options('dataset')" :value="String(v)">{{v}}</option></select></div>
+<div class="section-title"><h2>运行记录</h2><span class="count">{{runRows.length}}</span></div>
+<div class="table-wrap" v-if="runRows.length"><table><thead><tr><th>任务</th><th>运行编号</th><th>状态</th><th>轮次</th><th>服务器</th><th>结果</th></tr></thead><tbody><tr v-for="{task,run} in runRows" :key="run.run_id"><td><button class="link" v-tip="'打开该任务详情，可看到本次运行的原始指标与审计'" @click="$emit('openTask',task.task_id,run.run_id)">{{task.name}}</button><small>{{task.model||'—'}}</small></td><td class="nowrap"><small>{{run.run_id}}</small></td><td class="nowrap">{{statusName(run.status)}}</td><td class="nowrap">{{run.epoch??'—'}}{{run.epoch_budget?' / '+run.epoch_budget:''}}</td><td class="nowrap">{{hostName(run.server_id)}}</td><td class="nowrap">{{run.metrics?'有结果':'—'}}</td></tr></tbody></table></div><p v-else class="empty-inline">没有符合条件的运行</p></template>
+<template v-else-if="mode==='custom'"><div class="filters"><label class="search"><Search/><input v-model="runTerm" placeholder="搜索任务、模型或运行编号"></label><select v-model="f.dataset" aria-label="数据集"><option value="">数据集</option><option v-for="v in options('dataset')" :value="String(v)">{{v}}</option></select><select v-model="f.server" aria-label="服务器"><option value="">服务器</option><option v-for="(v,k) in hosts" :value="k">{{v}}</option></select></div>
+<div class="results"><aside class="plan-dir"><div class="dir-actions"><span>{{customRuns.length}} 条已选</span><button class="text-btn" v-tip="'清空自选集合'" @click="clearRuns">清空</button></div><div class="plan-list"><label v-for="{task,run} in runOptions" :key="run.run_id" class="pick" :class="{on:customRuns.includes(run.run_id)}" v-tip="'勾选后加入对比；基准在右侧表格里指定'"><input type="checkbox" :checked="customRuns.includes(run.run_id)" @change="toggleRun(run.run_id)"><b>{{task.name}}</b><small>{{run.run_id}} · {{task.model||'—'}} · seed {{task.seed??'—'}} · {{hostName(run.server_id)}}</small></label><p v-if="!runOptions.length" class="muted">没有匹配的运行</p></div></aside>
+<div class="plan-main"><label class="plan-select run-add">加入运行<select @change="addRun($event.target.value)"><option value="">选择运行</option><option v-for="{task,run} in runOptions" :value="run.run_id">{{run.run_id}} · {{task.name}}</option></select></label>
+<div class="plan-head"><div><h2>自选运行</h2><small>{{customRuns.length}} 条运行 · 基准 {{baseId||'未选择'}}</small></div><div class="head-actions"><details class="export-menu" v-if="customRuns.length"><summary v-tip="'导出所选运行的全部可用预测步，页面勾选的预测步只影响显示'">导出<ChevronDown/></summary><div class="export-body"><p class="muted">{{exportScope}}</p><button v-for="[format,label] in exportFormats" :key="format" :disabled="exporting" v-tip="'与服务端自选导出使用同一份口径'" @click="download(format)">{{label}}</button><small v-if="exporting" class="muted">正在生成…</small></div></details></div></div>
+<div class="chips horizon-chips" v-if="custom.scopes.length"><button class="chip" :class="{on:customScopes===null}" v-tip="'并排显示全部 horizon'" @click="customScopes=null">全部 horizon</button><button v-for="scope in custom.scopes" :key="scope" class="chip" :class="{on:shownScopes.includes(scope)}" v-tip="'切换是否并排这个 horizon'" @click="toggleScope(scope)">{{scopeLabel(scope)}}</button><div class="seg inline custom-view"><button :class="{on:customView==='delta'}" v-tip="'显示候选 − 基准；MAPE 差值按百分点'" @click="customView='delta'">差值</button><button :class="{on:customView==='value'}" v-tip="'显示各运行登记的原始指标；MAPE 为百分数'" @click="customView='value'">数值</button></div></div>
+<p class="warn" v-for="item in custom.missing" :key="'m-'+item.run_id">{{item.run_id}}：{{item.reason}}</p><p class="warn" v-for="row in unpaired" :key="'u-'+row.run_id">{{row.run_id}} 未配对：{{row.pair_reason}}</p><p class="warn" v-for="gap in baseGaps" :key="'g-'+gap.scope">基准缺 {{scopeLabel(gap.scope)}}：{{gap.reason}}</p>
+<p class="muted" v-if="customBusy">正在读取自选运行…</p><p v-else-if="customError" class="error">{{customError}}</p>
+<template v-else><div class="table-wrap comparison custom-table" v-if="customColumns.length&&custom.runs.length"><table><thead><tr><th>运行</th><th>角色</th><th>Seed</th><th>配对</th><th>数据集</th><th>服务器</th><th>窗口</th><th v-for="[scope,metric] in customColumns" :key="scope+metric"><span>{{scopeLabel(scope)}}<small>{{metric==='MAPE'?(customView==='delta'?'MAPE Δ (pp)':'MAPE (%)'):(customView==='delta'?'Δ'+metric:metric)}}</small></span></th></tr></thead><tbody><tr v-for="row in custom.runs" :key="row.run_id" :class="{base:row.baseline}"><td><button class="link" v-tip="'打开该运行所在任务详情'" @click="$emit('openTask',row.task_id,row.run_id)">{{row.run_id}}</button><small>{{row.model||'—'}} · {{row.condition||row.name||'—'}}</small><small class="row-actions"><button class="text-btn" v-if="!row.baseline" v-tip="'把这条运行设为差值基准'" @click="setBase(row.run_id)">设为基准</button><button class="text-btn" v-tip="'从自选集合移除'" @click="toggleRun(row.run_id)">移除</button></small></td><td><span class="tag" :class="{green:row.baseline,amber:!row.baseline&&!row.paired}" v-tip="'状态 '+statusName(row.status)+'；'+auditName(row.audit_state)">{{row.baseline?'基准':(row.paired?'候选':'未配对')}}</span></td><td class="nowrap">{{row.seed??'—'}}<small v-if="row.duplicate_seed">同 seed 多条</small></td><td class="pair-cell"><span v-tip="row.pair_reason||'seed 与基准一致，按同 seed 配对'">{{row.baseline?'—':(row.paired?'已配对':row.pair_reason)}}</span><small class="gap" v-if="rowGaps(row).length">缺 {{rowGaps(row).map(scopeLabel).join('、')}}</small></td><td>{{row.dataset||'—'}}</td><td>{{hostName(row.server_id)}}</td><td class="nowrap">{{windowText(row)}}</td><td v-for="[scope,metric] in customColumns" :key="scope+metric" class="number cell" v-tip="customTip(row,scope)">{{customCellText(row,scope,metric)}}</td></tr></tbody></table></div><p v-else-if="!customRuns.length" class="empty-inline">在左侧勾选要对比的运行</p><p v-else class="empty-inline">没有可并排的 horizon</p>
+<details class="other pending" v-if="custom.note"><summary>口径说明</summary><p class="muted">{{custom.note}}</p></details></template></div></div></template>
+<template v-else><div class="filters"><label class="search"><Search/><input v-model="term" placeholder="搜索矩阵里的模型、条件或 run"></label><select v-model="f.dataset" aria-label="数据集"><option value="">数据集</option><option v-for="v in options('dataset')" :value="String(v)">{{v}}</option></select><select v-model="f.horizon" aria-label="预测步"><option value="-1">Overall</option><option v-for="h in horizons" :value="String(h)">Horizon {{h}}</option></select><select v-if="mode==='all'" v-model="f.server" aria-label="服务器"><option value="">服务器</option><option v-for="(v,k) in hosts" :value="k">{{v}}</option></select></div>
+<div class="results"><aside class="plan-dir" v-if="mode==='plan'"><label class="search"><Search/><input v-model="planTerm" placeholder="搜索计划名称或编号"></label><select v-model="state" aria-label="计划状态"><option value="">全部状态</option><option value="active">{{statusName('active')}}</option><option value="closed">{{statusName('closed')}}</option></select><div class="plan-list"><button v-for="p in directory" :key="p.plan_id" class="plan-item" :class="{on:f.plan===p.plan_id}" v-tip="'切换到这份计划的指标矩阵；覆盖数按 Overall 指标统计'" @click="f.plan=p.plan_id"><b>{{p.title}}</b><small>{{p.plan_id}}</small><span class="cover">{{p.coverage?.covered??0}}/{{p.coverage?.tasks??p.task_ids.length}} 项任务有可展示指标</span><span class="tag" :class="{green:p.status==='active'}" v-if="p.status==='closed'">{{statusName('closed')}}</span></button><p v-if="!directory.length" class="muted">没有匹配的计划</p></div></aside>
+<aside class="plan-dir" v-else><label class="search"><Search/><input v-model="planTerm" placeholder="搜索计划名称或编号"></label><div class="dir-actions"><span>{{scopePlans.length}} / {{comparisonPlans.length}} 份计划</span><button class="text-btn" v-tip="'把全部参与对比的计划并入总表'" @click="picked=null">全选</button><button class="text-btn" v-tip="'清空计划范围，总表为空'" @click="picked=[]">清空</button></div><select v-model="state" aria-label="计划状态"><option value="">全部状态</option><option value="active">{{statusName('active')}}</option><option value="closed">{{statusName('closed')}}</option></select><div class="plan-list"><label v-for="p in directory" :key="p.plan_id" class="pick" v-tip="'勾选后并入总表；共享 baseline 只计一次并在来源里标明所属计划'"><input type="checkbox" :checked="planPicked(p.plan_id)" @change="togglePlan(p.plan_id)"><b>{{p.title}}</b><small>{{p.plan_id}} · 覆盖 {{p.coverage?.covered??0}}/{{p.coverage?.tasks??p.task_ids.length}} 项任务</small></label><p v-if="!directory.length" class="muted">没有匹配的计划</p></div></aside>
+<div class="plan-main"><label class="plan-select" v-if="mode==='plan'">计划<select v-model="f.plan" aria-label="选择计划"><option v-for="p in comparisonPlans" :value="p.plan_id">{{p.status==='closed'?'['+statusName('closed')+'] ':''}}{{p.title}}</option></select></label>
+<div class="plan-head"><div v-if="mode==='plan'&&plan"><h2>{{plan.title}}</h2><small>{{plan.plan_id}}</small></div><div v-else-if="mode==='all'"><h2>跨计划总表</h2><small>{{scopePlans.length}} 份计划 · 关联任务 {{scopeTasks}} 项</small></div><div class="head-actions"><details class="export-menu" v-if="mode==='plan'?!!plan:!!scopePlans.length"><summary v-tip="'按当前计划范围、预测步、数据集与服务器在服务端生成文件并下载，内容与页面矩阵同源'">导出<ChevronDown/></summary><div class="export-body"><p class="muted">{{exportScope}}</p><button v-for="[format,label] in exportFormats" :key="format" :disabled="exporting" v-tip="'与服务端导出命令使用同一份对比口径'" @click="download(format)">{{label}}</button><small v-if="exporting" class="muted">正在生成…</small></div></details><button class="text-btn" v-if="mode==='plan'&&plan" v-tip="'打开计划详情，可查看正文、首次原文与关联任务'" @click="$emit('openPlan',plan.plan_id)">打开计划</button></div></div>
+<div class="plan-meta" v-if="mode==='plan'&&plan"><span v-tip="'计划关联任务里登记的数据集'">数据集 {{planDatasets.length?planDatasets.join('、'):'—'}}</span><span v-tip="'计划关联任务的运行所在服务器'">服务器 {{planServers.length?planServers.map(hostName).join('、'):'—'}}</span><span v-tip="'计划关联任务登记的 seed'">Seed {{planSeeds.length?planSeeds.join('、'):'—'}}</span><span v-if="planCoverage" v-tip="'当前 horizon 与筛选下，至少有一条运行通过对比准入的任务数 / 参与对比的任务数'">{{scopeName}} 覆盖 {{planCoverage.covered}}/{{planCoverage.tasks}} 项任务有可展示指标</span></div>
+<div class="plan-meta" v-else-if="mode==='all'"><span v-tip="'计划范围由左侧勾选决定；共享运行只计一次，来源里标注所属计划'">范围 {{picked===null?'全部参与对比的计划':(scopePlans.length?scopePlans.length+' 份计划':'未选择计划')}}</span><span v-tip="'MAPE 已按百分数展示'">{{scopeName}} · MAPE (%)</span><span v-if="f.server">服务器 {{hostName(f.server)}}</span><span v-if="pendingTotal">待补项 {{pendingTotal}}</span></div>
+<ComparisonRules v-if="mode==='plan'&&plan" :plan="plan"/>
+<template v-if="mode==='plan'&&!plan"><p class="empty-inline">还没有参与准确率对比的计划</p></template>
+<template v-else><p class="muted" v-if="busy">正在计算对比结果…</p><p v-else-if="error" class="error">{{error}}</p>
+<template v-else><div class="table-wrap comparison" v-if="rows.length"><table><thead><tr><th v-for="l in labels">{{l}}</th><th v-for="([d,m],i) in result.columns"><button class="sort" v-tip="'按这一列排序，再次点击切换升序与降序'" @click="order(i)"><span>{{d}}<small>{{m==='MAPE'?'MAPE (%)':m==='MAPE SD'?'MAPE SD (%)':m}}</small></span><ArrowDownUp/></button></th></tr></thead><tbody><tr v-for="(r,ri) in rows" :key="ri"><td v-for="l in labels">{{r.label[l]??'—'}}</td><td v-for="([d,m],i) in result.columns" class="number cell" :class="{on:cell&&cell.row===ri&&cell.col===i}" role="button" tabindex="0" v-tip="'点击查看这一格对应的来源运行：seed、服务器、输入输出窗口、审计状态与原件路径'" @click="toggle(ri,i)" @keydown.enter="toggle(ri,i)">{{num(r.values[i])}}</td></tr></tbody></table></div><p v-else-if="mode==='all'&&!scopePlans.length" class="empty-inline">在左侧勾选要并入总表的计划</p><p v-else class="empty-inline">没有符合筛选条件的完整指标</p>
+<div class="source-panel" v-if="activeSources"><div class="source-head"><b>{{activeSources.dataset}} · 来源运行（{{activeSources.items.length}}）</b><button class="text-btn" v-tip="'收起来源明细'" @click="cell=null">收起</button></div><div class="source-list"><div class="source-card" v-for="s in activeSources.items" :key="s.run_id"><div class="source-top"><button class="link" v-tip="'打开该运行所在任务详情，可看原始指标与审计记录'" @click="$emit('openTask',s.task_id,s.run_id)">{{s.run_id}}</button><Tag v-if="s.status" :value="s.status"/><span class="tag" :class="{green:s.audit_state==='passed',amber:s.audit_state==='failed'}" v-tip="'审计状态来自运行登记的 audit_meta，与是否有指标是两件事'">{{auditName(s.audit_state)}}</span></div><dl class="facts source-facts"><dt>数据集</dt><dd>{{s.dataset}}</dd><dt>模型</dt><dd>{{s.model}}</dd><dt>条件</dt><dd>{{s.condition||s.name||'—'}}</dd><dt>Seed</dt><dd>{{s.seed??'—'}}</dd><dt>服务器</dt><dd>{{hostName(s.server_id)}}</dd><dt v-if="s.plan_ids?.length">所属计划</dt><dd v-if="s.plan_ids?.length">{{s.plan_ids.join('、')}}</dd><dt>窗口</dt><dd>{{windowText(s)}}（{{s.scope}}）</dd><dt>原件</dt><dd><code>{{s.result_path||'—'}}</code></dd><dt>审计文件</dt><dd><code>{{s.audit_path||'—'}}</code></dd></dl></div></div></div>
+<details class="other pending" v-if="pendingTotal"><summary>待补项（{{pendingTotal}}）</summary><p class="muted">「有指标」只表示运行登记了完整的 MAE/MAPE/RMSE，会进入上面的矩阵；「审计可支撑」还要求审计通过。缺审计的运行仍然显示，但引用结论前需要补齐审计。</p><section v-for="g in pendingGroups" :key="g.key"><h3>{{g.label}} <span class="count">{{g.items.length}}</span></h3><p v-for="(item,i) in g.items" :key="i"><button class="link" v-if="item.run_id" v-tip="'打开该运行所在任务详情'" @click="$emit('openTask',item.task_id,item.run_id)">{{item.run_id}}</button><span v-else>{{item.task_id}}</span><Tag v-if="item.status" :value="item.status"/><span>{{item.reason}}</span></p></section></details></template></template></div></div></template></template>

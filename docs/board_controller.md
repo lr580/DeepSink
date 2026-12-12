@@ -1,6 +1,12 @@
 # 本机 controller 与双服 worker
 
-2026-12-12 确认：本机是唯一 controller，新旧服务器都是 worker。board 后续将从 BasicTS 独立；本次先固定职责和执行协议，暂不移动项目或数据库。
+DeepSink 已独立在 `BasicTS/board/`。本机是唯一 controller，控制库默认在 `board/.local/db.sqlite3`，新旧服务器都是 worker。
+
+## Controller 是什么
+
+Controller（控制端）是本机持续运行的调度程序。它读取数据库里的队列和执行定义，通过 SSH 检查服务器资源，决定下一项实验在哪台服务器、哪张 GPU 上启动，登记派发令牌，并持续核对执行回执。每轮最多派发一项，完成一轮后默认等待 30 秒。
+
+同一个 `Controller` 类可以在独立的 Python CLI 进程中运行，也可以在 Web 后端的线程中运行。浏览器通过后端查看状态和发送启动、停止请求。worker 是服务器上的单次执行程序，收到任务后负责资源复核、训练、审计和保存回执。
 
 ## 唯一控制端
 
@@ -17,7 +23,7 @@
 ## 等待与派发
 
 - 等待时保存允许范围，启动时才选具体服务器和 GPU。
-  - `allowed_server_ids=null` 使用全局服务器；`研"new","old"]` 显式允许双服；`研"old"]` 或 `研"new"]` 限定同服；空数组暂不允许执行。
+  - `allowed_server_ids=null` 使用全局服务器；`["new","old"]` 显式允许双服；`["old"]` 或 `["new"]` 限定同服；空数组暂不允许执行。
   - `gpu_ids=null` 选择任意合格 GPU；指定编号时只在允许编号中选。
   - 新服启动后保留两张空闲卡，旧服保留零张。空闲同时要求无计算进程、无现有卡锁、满足显存门槛。启动前在执行机准入锁内重新检查。
   - 每轮按队列顺序找第一项具备执行入口、依赖就绪且资源合格的任务；队首阻塞时可检查后续任务。一次派发一项，下轮重新采样。
@@ -25,14 +31,81 @@
   - controller 不从历史 shell 命令猜测启动方式，不自动复制或改名检索缓存。源码、配置、数据和审计入口须先准备并登记 SHA256。
   - 跨服执行只选择已登记的目标；没有准备好的目标会显示等待原因。
   - `depends_on` 是必须成功完成的业务前置任务。仅为复用同一张卡设置的历史串行关系在显式移交时去掉，不能自动猜测。
-  - `same_server_as` 引用配对基准任务，限制到基准实际执行机；正式主对比和消融继续遵守研研究协议](strict_v3_ablation_protocol.md)。当前 GBA 三种子组仍属于旧服同机比较。
+  - `same_server_as` 引用配对基准任务，限制到基准实际执行机；正式主对比和消融继续遵守 BasicTS 工作区的[研究协议](../../docs/strict_v3_ablation_protocol.md)。当前 GBA 三种子组仍属于旧服同机比较。
 - 本机事务先认领并保留令牌，确认执行后才移出队列。
   - 同一任务最多一个有效认领。已认领任务不可再修改队列资源条件。
   - 同令牌重试只返回同一执行回执。SSH 回包丢失、worker 消失或已提交但无法确认启动时保留认领，标记待核对，禁止超时自动改派到另一台服务器。
   - 只有 worker 明确报告启动前资源拒绝，才允许下一轮重新选择。训练或审计失败保留输出，不自动重跑。
   - worker 的 `completed` 表示执行与审计命令退出成功；准确率结果准入仍依据扫描导入的原始指标与审计，不由回执伪造 `audit_passed`。
 
-## 本机使用
+## 启动、查看与停止
+
+下面的命令从 `BasicTS/board/` 执行，使用同一个本机配置和数据库。`python` 应指向运行看板的 Python 环境；本工作区现有环境为 `../logs/board-python/Scripts/python.exe`。已安装命令入口时可将 `python -m deepsink` 写成 `deepsink`。
+
+### 从网页启动
+
+运行 `python -m deepsink web`，打开「进行中任务」，先预览队列，再点「启动自动派发」。controller 运行在 Web 后端线程中，关闭浏览器后仍会调度。退出该 Web 后端进程后，新增派发停止。
+
+### 从终端前台启动
+
+```powershell
+python -X utf8 -u -m deepsink controller run --interval 30
+```
+
+终端需要保持运行，按 `Ctrl+C` 请求停止，程序在当前轮次结束后退出。同一数据库已有 controller 时，另一次启动会被文件锁拒绝。
+
+### Windows 隐藏后台启动
+
+2026-12-12 迁库接管使用了这种方式。以下 PowerShell 命令从 `BasicTS/board/` 启动独立 Python 进程，隐藏窗口并把输出写入日志。解释器路径采用本工作区已配置的环境，其他工作区请改成自身环境的绝对路径。
+
+```powershell
+$controllerRoot = (Get-Location).Path
+$controllerPython = (Resolve-Path -LiteralPath '..\logs\board-python\Scripts\python.exe').Path
+$controllerLogDir = Join-Path $controllerRoot '.local\logs'
+New-Item -ItemType Directory -Path $controllerLogDir -Force | Out-Null
+$controllerStamp = Get-Date -Format 'yyyyMMdd-HHmmss-fff'
+$controllerOut = Join-Path $controllerLogDir "controller-$controllerStamp.out.log"
+$controllerErr = Join-Path $controllerLogDir "controller-$controllerStamp.err.log"
+Start-Process -FilePath $controllerPython -ArgumentList @('-X', 'utf8', '-u', '-m', 'deepsink', 'controller', 'run', '--interval', '30') -WorkingDirectory $controllerRoot -WindowStyle Hidden -RedirectStandardOutput $controllerOut -RedirectStandardError $controllerErr -PassThru
+```
+
+关闭启动它的终端、浏览器或聊天窗口后，独立进程继续运行。本机关机或重启后需重新启动 controller。本机离线期间，远端已启动的执行继续，后续派发等待连接恢复。当前方式按次启动，开机自启需另行配置。
+
+### 确认启动与查看日志
+
+网页「进行中任务」可查看 controller 是否运行、最近采样和等待原因。也可以从 `board/` 用同一 Python 环境查询，它会结合操作系统锁核实运行状态。
+
+```powershell
+python -X utf8 -c "import json; from deepsink import config; from deepsink.controller import Controller; print(json.dumps(Controller(config.DEFAULT_DB).status(), ensure_ascii=False, indent=2))"
+```
+
+检查 `running`、`pid`、`error` 和 `latest.preview.sampled_at`。连续两轮采样时间推进且服务器采样没有错误，表示轮询在持续工作。Windows 环境的启动进程 PID 可能与实际 Python PID 不同，运行状态中的 `pid` 定位实际控制端。`deepsink controller status` 用于查询执行定义、派发和移交记录。
+
+同一 PowerShell 会话可用以下命令读后台日志。重新打开终端后，按 `.local/logs/controller-*.out.log` 和 `.err.log` 的文件名查找对应启动批次。采样和等待原因记录在状态文件中，正常轮询期间输出日志可能只有启动提示。
+
+```powershell
+Get-Content -LiteralPath $controllerOut -Tail 30
+Get-Content -LiteralPath $controllerErr -Tail 30
+```
+
+### 停止新增派发
+
+在网页点「停止新增派发」，或从 `board/` 发送停止请求。此命令也能停止由另一个 CLI 进程启动的 controller，控制端在当前轮次结束后处理停止请求并释放锁。
+
+```powershell
+python -X utf8 -c "from deepsink import config; from deepsink.controller import Controller; Controller(config.DEFAULT_DB).stop()"
+```
+
+随后用上面的状态查询确认 `running=false`。已经在服务器上启动的训练继续执行。
+
+### 迁库或重启后如何恢复
+
+1. 确认旧数据库对应的 controller 已退出并释放锁。不同数据库路径各有自己的锁，迁库时需分别核对新旧两端。
+2. 检查新库里的队列顺序、执行定义、历史移交回执和未决派发令牌。保留已有 `task_id`、`run_id` 与队列，使用同一份数据库启动新 controller。
+3. controller 每轮先向原执行机核对已有派发回执，再选择可启动任务。连接失败或启动情况未明时保留原认领，恢复连接后继续核对。
+4. 检查至少两轮成功采样，并将接管时间、数据库路径、日志和等待原因写入关联计划。2026-12-12 的本机接管回执保存在 `.local/logs/controller-20261212-201813-936.takeover.json`。
+
+## 登记任务与历史移交
 
 ```sh
 deepsink controller register <task_id> --file <执行定义.json>
@@ -43,8 +116,6 @@ deepsink controller status
 deepsink controller run --interval 30
 ```
 
-- 也可在“进行中任务”启动或停止本机自动派发，预览每项的等待原因。打开网页不会自动启动派发；关闭浏览器不停止已经启动的本机后端线程。
-- CLI 和页面共用本机 controller 状态与停止请求，同一数据库的第二个 controller 会拒绝启动。退出后端会停止新增派发，远端已经启动的执行继续。
 - 执行定义 JSON 示例，摘要需填写实测值，审计命令需核对该 run 的评估协议、缓存指纹及磁盘占用。
 
 ```json
@@ -52,14 +123,14 @@ deepsink controller run --interval 30
   "targets": {
     "old": {
       "cwd": "logs/my_run/source",
-      "argv": 研"{python}", "-u", "experiments/train.py", "-c", "configs.my_experiment", "-g", "{gpu}"],
+      "argv": ["{python}", "-u", "experiments/train.py", "-c", "configs.my_experiment", "-g", "{gpu}"],
       "env": {"ABLATION_RUN_TAG": "my_unique_run", "ABLATION_SEED": "43"},
       "checks": {"logs/my_run/source/configs/my_experiment.py": "填写实测的64位SHA256"},
       "output_dir": "checkpoints/STMetaRAFTFusionReliabilityV3_strict_ablation/my_condition/seed_43/my_unique_run",
-      "audit_argv": 研"{python}", "scripts/audit_my_run.py", "--output", "{output_dir}", "--log", "{run_dir}/train.log"]
+      "audit_argv": ["{python}", "scripts/audit_my_run.py", "--output", "{output_dir}", "--log", "{run_dir}/train.log"]
     }
   },
-  "depends_on": 研],
+  "depends_on": [],
   "same_server_as": "配对基准task_id"
 }
 ```

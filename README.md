@@ -20,7 +20,7 @@ DeepSink 是一个科研实验管理与调度平台。你可以在本机按研�
 默认数据库 `.local/db.sqlite3` 存放计划（`plans`）、计划任务关联（`plan_tasks`）、独立任务（`tasks`）、运行及结果（`runs`）和服务器位置（`servers`）。用 `deepsink` 或 `python -m deepsink` 离线查询。完整原件按服务器编号和路径访问执行机。
 
 - 本机是唯一 controller，唯一数据库和计划、队列、认领、派发均在本机维护；新旧服务器只执行 worker，不维护 board，不同步控制数据库。
-- board 已从 BasicTS 独立为 DeepSink 仓库，通用调度与实验适配分开。架构、执行定义及自动派发命令见 [controller 说明](docs/board_controller.md)。
+- board 已从 BasicTS 独立为 DeepSink 仓库，通用调度与实验适配分开。controller 的含义、网页与终端启动、Windows 隐藏后台运行、状态查询和停止步骤见 [controller 说明](docs/board_controller.md)。
 
 - [DeepSink 独立仓库迁移计划](DESIGN.md#deepsink-独立仓库迁移计划)记录目录归属、控制库交接、迁移结果、验收和回滚步骤。
 

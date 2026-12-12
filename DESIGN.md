@@ -490,7 +490,7 @@
   - `exports/` 随库迁到 `board/.local/exports/`；`docs/RESEARCH_BOARD.md` 快照由新库重新导出，页头标注 `board/.local/db.sqlite3`。
   - 旧目录 `scripts/board/` 已移出 BasicTS 索引并在本机保留副本，仅作回查；不作为任何命令的入口。
 - 提交
-  - DeepSink：`a3017b6` 迁入控制库与调度；`7cb4193` 迁移通用测试；`b484cdc` 迁入前端、文档与梗图并改命令路径；`1a2ec52` 迁入 BasicTS 证据检查；本记录为收尾提交。
+  - DeepSink：`a3017b6` 迁入控制库与调度；`7cb4193` 迁移通用测试；`059f949` 迁入前端与看板文档并改命令路径；`913e46e` 迁入 BasicTS 证据检查；`f44d996` 本记录；`7a7e2f4` 快照说明断言对齐；`29c3860` 开发代理转发 `/docs`。
   - BasicTS：`36db715` 更新入口、协议链接、SSH 包装器与 .gitignore；`daa04b0` 把旧实现与旧测试移出索引。
 - 核验
   - `python -m unittest discover -s tests -t .`：220 项通过，8 项跳过。

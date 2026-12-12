@@ -2,14 +2,14 @@
 
 - 更新日期为 2026-12-12，北京时间。
 - 当前架构以[本机 controller 与双服 worker](docs/board_controller.md)为准：唯一数据库和控制循环在本机，新旧服务器不维护 board。后续从 BasicTS 独立，历史段落不再作为部署指令。
-- 当前默认库按独立 Task 和运行登记，SQLite 保存指标和审计摘要。完整原件保留执行机相对路径。日常命令、迁移和复核入口见 [README](README.md)。本机自动派发入口见 controller 说明，历史等待仍需显式移交。
+- 当前默认库按独立 Task 和运行登记，SQLite 保存指标和审计摘要。完整原件保留执行机相对路径。日常命令、迁移和复核入口见 [命令参考](docs/commands.md)。本机自动派发入口见 controller 说明，历史等待仍需显式移交。
 - 本机工作树是看板入口；`/data2/tanzixin/BasicTS` 仅为新服 worker 的训练仓库。本文件保留整体设计和接手记录。
 
 - 已实现字段以 models.py 为准，未实现设计见 [ER 建模说明](DATA_MODEL.md)：FileLocation、RunRef、Task。两个资源约束压平，全部执行统一为 runs。当前运行引用留待队列功能阶段设计。来源位置统一由 source_path 和 entry_key 表示。
 
 ## DeepSink 独立仓库迁移计划
 
-状态：待执行。DeepSink 的远程仓库已建好，地址待补。本次迁移现有看板及其本机控制库；高级调度和实验生命周期扩展仍在 [Future](#future--自动调度与实验生命周期) 中单独规划。
+迁移已完成，见[迁移记录](#从-basicts-独立迁移记录2026-12-12)。以下保留原迁移步骤。高级调度和实验生命周期扩展仍在 [Future](#future--自动调度与实验生命周期) 中单独规划。
 
 ### 迁完后，文件放在哪里
 
@@ -22,7 +22,7 @@
 
 1. **盘点工作树，留存基线。** 记录 BasicTS 的来源提交、已修改和未跟踪的看板文件，特别核对 controller、worker、适配器、前端组件和测试。保存本机配置、资料链接基址及数据库备份。按主键记录八张表的行数和内容摘要，包括队列顺序、移交回执和派发令牌；正式切换时重新取样。
 2. **建立子仓。** 取得远程地址后克隆至 `BasicTS/board/`，沿用远程已有分支和提交。以核对过的工作树创建首个迁移提交，注明 BasicTS 来源提交及随迁改动。先核对待提交文件，排除真实连接配置、运行数据、依赖目录和构建产物。旧代码历史留在 BasicTS。
-3. **迁代码并接通路径。** 在 `pyproject.toml` 注册 `deepsink` 入口，支持从 BasicTS 根目录运行 `python -m pip install -e ./board`；迁移目标包括 `deepsink web`、`deepsink plan list`、`deepsink queue list`、`deepsink scan remote` 和 `deepsink controller run`。
+3. **迁代码并接通路径。** 在 `pyproject.toml` 注册 `deepsink` 入口，支持从 BasicTS 根目录运行 `python -m pip install -e ./board`；迁移目标包括 `deepsink web`、`deepsink plan list`、`deepsink queue list`、`python -m deepsink.scan remote` 和 `deepsink controller run`。
    - 显式区分程序目录、BasicTS 工作区和本机数据目录。计划中的相对链接及 `/files/` 以原研究工作区解析；Markdown 快照写回 BasicTS，CSV 和日志写入本机数据目录。
    - 保留 `./scripts/windows_sysu_ssh.sh` 工作区入口，改为读取迁后的本机连接配置，沿用现有 SSH 认证。同步修改扫描包、帮助页、前端构建和测试中的旧路径，核对结果对比依赖 `llm_tfp`。
 4. **用副本演练。** 将一致性备份放入隔离的数据目录，使用独立端口和临时导出目标，关闭自动派发。比较新旧版计划原文、任务与运行编号、接续关系、队列和结果；通过只读采样核对两服连接，用临时产物检查 Excel、CSV、LaTeX 和资料链接。运行 Python、前端与 BasicTS 文档入口测试，执行前端构建。
@@ -43,12 +43,12 @@
   - 复现时，`5173` 页面可以读取任务库，`POST /api/queue` 返回 403。相同的无效参数请求直接访问 `8765` 时返回参数校验错误 400。代理改写了 Host，浏览器 Origin 仍指向开发端口，后端要求两者一致。
   - 影响计划新增、编辑和删除，队列更新及实验记录同步。
   - 修复方向为对齐开发代理与后端的同源校验，覆盖合法本机来源和非法来源的处理。
-  - 验收覆盖 `5173` 与 `8765` 的计划保存、队列调整和记录同步，核对合法请求进入业务处理，无效参数返回对应校验错误。[代理配置](frontend/vite.config.js) · [请求校验](frontend/__main__.py)
+  - 验收覆盖 `5173` 与 `8765` 的计划保存、队列调整和记录同步，核对合法请求进入业务处理，无效参数返回对应校验错误。[代理配置](frontend/vite.config.js) · [请求校验](deepsink/web/__main__.py)
 - [ ] **P2 同目录的新进程可能关联到旧运行**
   - 复现条件为同一清单目录已有 `audit_passed` 的旧 run，新 PID 使用该目录下的新日志。日志未精确匹配时，目录回退逻辑将该任务最近一次运行的 `run_id` 一并回填给新进程。
   - 页面可能将新进程与旧运行的 200 轮进度、指标及审计一起展示。
   - 修复方向为按具体日志或执行证据确定 `run_id`，目录唯一性用于确定任务归属。运行依据缺失时标记待关联。
-  - 验收覆盖精确日志匹配、同目录多次运行和多个候选。新日志的运行归属待确认时，页面按本次已确认的证据展示进度与指标，缺项显示待关联。[现场关联](frontend/service.py) · [活跃任务展示](frontend/src/shared.js)
+  - 验收覆盖精确日志匹配、同目录多次运行和多个候选。新日志的运行归属待确认时，页面按本次已确认的证据展示进度与指标，缺项显示待关联。[现场关联](deepsink/web/service.py) · [活跃任务展示](frontend/src/shared.js)
 - [ ] **P2 旧训练状态在成功空采样后仍计入活跃数量**
   - 复现条件为数据库最近状态是 `training_started`，更晚的现场采样成功且进程列表为空。当前合并逻辑先加入历史运行，后续仅增加或更新现场进程，旧记录仍留在活跃列表。
   - 工作台和队列的活跃数量可能与服务器页的现场训练进程数量矛盾。
@@ -101,7 +101,7 @@
 
 ## 用 board 维护研究状态和索引（2026-12-10 已实现）
 
-第一版已在现有 SQLite 库上增加 `plans` 和 `plan_tasks` 两张表。打开一份 plan 时，board 同时展示当前正文和关联任务在最近采样中的运行情况。从 task 详情也可以反查它参与了哪些 plan。19 份计划和 88 条任务关联已迁移，原有任务、运行与服务器内容经摘要核对一致。[操作入口](README.md#研究计划) · [迁移核验](../docs/experiments/evidence/board/plan_migration_20261210/README.md)
+第一版已在现有 SQLite 库上增加 `plans` 和 `plan_tasks` 两张表。打开一份 plan 时，board 同时展示当前正文和关联任务在最近采样中的运行情况。从 task 详情也可以反查它参与了哪些 plan。19 份计划和 88 条任务关联已迁移，原有任务、运行与服务器内容经摘要核对一致。[操作入口](docs/commands.md#研究计划) · [迁移核验](../docs/experiments/evidence/board/plan_migration_20261210/README.md)
 
 ### 录入与编辑
 
@@ -170,7 +170,7 @@
   - 历史导入解释采样缺项、改名、旧采样及运行归属，通过当前库接口在同一事务内写入，只更新来源负责的字段。
   - 当前 CRUD 按明确任务或运行 ID 更新字段。省略字段表示保留，显式 `None` 表示清空可空字段；队列与当前运行引用由日常操作维护。
   - 当前库自身表结构升级归 `task_store.py`；依赖历史报告或附件恢复内容的迁移归 `scan/`。
-- 已实现来源迁移、现有命令入口、独立文档提取及当前库写入接口。回归覆盖远端临时包、重复导入、跨服接续、时间语义、事务回滚和依赖隔离。文档入库映射及计划查询已落地。[调用方法](README.md#python-接口与写入边界) · [文档提取](README.md#提取研究索引和状态页)
+- 已实现来源迁移、现有命令入口、独立文档提取及当前库写入接口。回归覆盖远端临时包、重复导入、跨服接续、时间语义、事务回滚和依赖隔离。文档入库映射及计划查询已落地。[调用方法](docs/commands.md#python-接口与写入边界) · [文档提取](docs/commands.md#提取研究索引和状态页)
 
 ## 目标与数据来源
 
@@ -245,7 +245,7 @@
 
 ## 队列与双服准入
 
-2026-12-12 已增加本机 controller 的认领、单次派发与回执核对。跨服目标须事先准备并登记执行定义；历史接管和暂停续训不自动执行。[队列使用方法](README.md#实验队列)
+2026-12-12 已增加本机 controller 的认领、单次派发与回执核对。跨服目标须事先准备并登记执行定义；历史接管和暂停续训不自动执行。[队列使用方法](docs/commands.md#实验队列)
 
 - 按 queue_order 调度当前有合格目标的任务，展示前置任务的等待原因。
 - 批量入队、移出和移动在一个事务中完成，所选任务保持内部顺序。
@@ -283,7 +283,7 @@
 - `deepsink export --dataset SD --seed 42 --output PATH --format comparison`
   - `export` 的 `xlsx`、`csv` 格式导出任务明细，`comparison` 格式由 `comparison.py` 读取 SQLite 指标，默认只生成对比 Excel；`--extra csv json` 按需附带兼容 CSV 和来源 JSON，也可只选一种。可用 `--comparison-format latex` 生成 LaTeX 表；默认只取 overall，可用 `--horizon` 指定单步。
   - 缺少完整指标的运行列入跳过原因；保留各运行的状态和审计，导出不重新判断准入，不合并 seed 或服务器。
-  - 复用底层结果库的 `Results` 和展示逻辑。安装与 Python 接口见 [README](README.md#实验结果对比与导出)。
+  - 复用底层结果库的 `Results` 和展示逻辑。安装与 Python 接口见 [命令参考](docs/commands.md#实验结果对比与导出)。
   - `--plan planA planB ...` 按计划关联筛选，Excel 为每个计划单独建 sheet，共享 baseline 在各表复用。CSV/LaTeX 按任务并集导出；指定 `--extra json` 时，原计划编号、sheet 名及分组来源写入 sources.json。
 - 结果对比的底层依赖
   - 实际路径为本地 `/mnt/d/_lr580_desktop/research/llm_tfp`，与本地 BasicTS 同级。
@@ -299,7 +299,7 @@
 - 默认展示
   - Model、Condition 定义方案，各数据集横向并排。单元格批注记录贡献该数值的 run_id、seed、服务器和输入输出窗口。
   - Model 和 Condition 直接读取 tasks.model、tasks.condition，缺失条件留空，长文本换行。导出不翻译模型名、条件编号或配置路径。
-  - comparison_layout.py 在每个 plan 内按方案与数据集填充指标。单格有多个来源时默认按 seed、run_id 展开。plan 正文可声明额外因素或预先确认的重复种子，见 [导出规则](README.md#实验结果对比与导出)。
+  - comparison_layout.py 在每个 plan 内按方案与数据集填充指标。单格有多个来源时默认按 seed、run_id 展开。plan 正文可声明额外因素或预先确认的重复种子，见 [导出规则](docs/commands.md#实验结果对比与导出)。
   - CSV 和 Python Results 提供逐运行明细。`--labels full` 可查看包含运行编号的完整标签。
 - condition 作为整理后的业务数据
   - 直接编辑现有 Task.condition / tasks.condition。首次导入或缺值时从清单补充，已有非空条件由 board 维护，重导入保留。
@@ -451,8 +451,8 @@
 ### 文件职责
 
 - models.py 定义服务器、文件定位、任务和运行数据类；RunInfo 在查询阶段按实际需要增加。
-- [scan/](scan/) 集中保存来源采集、报告、文档提取和历史导入。local 扫描当前机器，remote 通过 Windows SSH 包装器在远端显式调用 local；main.py scan 复用本机扫描参数和执行函数。
-- [task_store.py](task_store.py) 提供当前任务库读写；[历史导入器](scan/importer.py) 解释扫描归属，[旧扫描库](scan/legacy_db.py) 提供兼容查询和迁移输入。数据库连接和事务由 [db.py](db.py) 管理。
+- [scan/](deepsink/scan/) 集中保存来源采集、报告、文档提取和历史导入。local 扫描当前机器，remote 通过 Windows SSH 包装器在远端显式调用 local；main.py scan 复用本机扫描参数和执行函数。
+- [task_store.py](deepsink/task_store.py) 提供当前任务库读写；[历史导入器](deepsink/scan/importer.py) 解释扫描归属，[旧扫描库](deepsink/scan/legacy_db.py) 提供兼容查询和迁移输入。数据库连接和事务由 [db.py](deepsink/db.py) 管理。
 - query.py负责条件组合、多任务查询及展示，不自行猜测源格式。
 - main.py接入scan、sync、list、show与refresh入口。queue、export、runner在查询闭环验收后继续实现。
 
@@ -466,20 +466,20 @@
 
 ## 旧扫描库与迁移输入
 
-- 扫描器读取清单、配置、指标、状态和审计，每份文本上限为 16 MiB。日志、事件和权重按文件位置建立索引。扫描 JSON 不记录版本号，位置只保存服务器编号及相对路径，查询时计算摘要和备注。已读取文本的 SHA256 保存在对应来源条目中。不提供旧结构兼容。[扫描实现](scan/local.py)
-- 旧 SQLite 用六张表保存和选择采样，在迁移时可通过 `--from-db` 读取。[旧库定义](scan/legacy_db.py) · [当前任务库](task_store.py)
+- 扫描器读取清单、配置、指标、状态和审计，每份文本上限为 16 MiB。日志、事件和权重按文件位置建立索引。扫描 JSON 不记录版本号，位置只保存服务器编号及相对路径，查询时计算摘要和备注。已读取文本的 SHA256 保存在对应来源条目中。不提供旧结构兼容。[扫描实现](deepsink/scan/local.py)
+- 旧 SQLite 用六张表保存和选择采样，在迁移时可通过 `--from-db` 读取。[旧库定义](deepsink/scan/legacy_db.py) · [当前任务库](deepsink/task_store.py)
   - `servers` 只有 `server_id`、`repo_root` 两列。`reports` 保存报告编号、服务器外键、采样时间和错误数。`latest_reports` 为每个服务器指向当前采用的报告。入库时仅以更新的结束时间及零错误数更新该指针。
   - `records` 保存扫描摘录、字段来源、文件引用和筛选索引。`sources` 保存原文件的位置和属性。`issues` 保存读取错误、缺失引用和关联歧义。
   - 一次 `import` 在一个事务中写入整批报告。扫描时指定 `--include-config` 可以保留可解析的配置字段，入库时剔除 `config_values`，保留常用索引及原配置文件位置。数据库采用 DELETE 日志模式；事务提交并关闭连接后可做本机备份，控制库不在服务器间共享。
-- Excel 和 CSV 共用六张导出表的列定义。CSV 使用 UTF-8 BOM。Excel 把超长文本拆到同一行的 `_part_2` 等续列，读取这些 JSON 字段时先按序拼接。纳秒时间戳以文本写入 Excel，以保留精度。[旧库导出](scan/legacy_db.py) · [共用格式写入](export.py)
-- 扫描记录用 `ScanRecord` 表示。当前导出使用 tasks、runs、metrics、plans、plan_tasks 五张表。运行归并规则见[任务提取器](scan/extract.py)。
+- Excel 和 CSV 共用六张导出表的列定义。CSV 使用 UTF-8 BOM。Excel 把超长文本拆到同一行的 `_part_2` 等续列，读取这些 JSON 字段时先按序拼接。纳秒时间戳以文本写入 Excel，以保留精度。[旧库导出](deepsink/scan/legacy_db.py) · [共用格式写入](deepsink/export.py)
+- 扫描记录用 `ScanRecord` 表示。当前导出使用 tasks、runs、metrics、plans、plan_tasks 五张表。运行归并规则见[任务提取器](deepsink/scan/extract.py)。
 
 ## 从 BasicTS 独立：迁移记录（2026-12-12）
 
 - 位置与边界
   - 新仓在 BasicTS 工作区内：`board/`，BasicTS 根 `.gitignore` 忽略 `/board/`，两仓各自维护提交历史。
   - 程序目录是 `board/`，包含 `deepsink/`（包）、`frontend/`、`adapters/basicts/`、`tests/`、`docs/`；研究工作区由 `DEEPSINK_WORKSPACE` 指定，默认 `board/` 的上级目录。
-  - 本机数据目录由 `DEEPSINK_HOME` 指定，默认 `board/.local/`：控制库 `db.sqlite3`、导出 `exports/`、采样材料 `scans/`、连接配置 `servers.json`；三者都不进 Git。
+  - 本机数据目录由 `DEEPSINK_LOCAL_DIR` 指定，默认 `board/.local/`：控制库 `db.sqlite3`、导出 `exports/`、采样材料 `logs/research_board/scans/`、连接配置 `servers.json` 均由本机维护。
 - 代码
   - 包名由 `scripts.board` 改为 `deepsink`，命令入口为 `deepsink`（`python -m deepsink`）；原 `python -m scripts.board.main` 不再维护。
   - Web 入口 `deepsink web --port 8765`：`/api/*` 提供接口，`/files/*` 读研究工作区（计划正文里的结果、证据、协议），`/docs/*` 读本仓库 `docs/`。

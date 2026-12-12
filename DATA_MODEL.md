@@ -14,7 +14,7 @@ SQLite 保存任务与运行、各预测步的指标和审计摘要。原件由�
 | 相对路径 | `path` | 字符串，相对于服务器映射表中的仓库根目录 |
 | 文件内条目 | `entry_key` | 字符串或null；扫描使用 #/jobs/0 等 JSON Pointer，兼容唯一条目名；直接引用文件或独立目录则为null |
 
-服务器配置在 [servers.py](servers.py) 的 `SERVERS: dict[str, ServerConfig]` 中集中保存 server_id、ssh_target、repo_root、远端 python_bin 与 reserved_idle_gpus，扫描器和 Windows SSH 包装器共同读取。任务库的 servers 表保存 server_id、repo_root 和最近一次成功导入的扫描结束时间 last_scan_finished_at，用于识别迟到采样。文件定位仅引用 server_id。新服预留 2 卡、旧服预留 0 卡已登记在配置中；调度尚未实现，当前扫描不执行 GPU 准入。原文件字段不因看板命名而改动。
+服务器配置在 [servers.py](deepsink/servers.py) 的 `SERVERS: dict[str, ServerConfig]` 中集中保存 server_id、ssh_target、repo_root、远端 python_bin 与 reserved_idle_gpus，扫描器和 Windows SSH 包装器共同读取。任务库的 servers 表保存 server_id、repo_root 和最近一次成功导入的扫描结束时间 last_scan_finished_at，用于识别迟到采样。文件定位仅引用 server_id。新服预留 2 卡、旧服预留 0 卡已登记在配置中；调度尚未实现，当前扫描不执行 GPU 准入。原文件字段不因看板命名而改动。
 
 ### 1.2 运行实例 RunRef
 
@@ -26,7 +26,7 @@ SQLite 保存任务与运行、各预测步的指标和审计摘要。原件由�
 原运行和后续恢复运行统一放入 Run 列表。新调度拟在启动前分配 run_id 和预定目录，因此运行实例也可处于准备阶段。执行状态、进程、GPU、命令、恢复来源与指标的原件保存在执行文件中；SQLite 保存最近采样的枚举状态及必要摘要供离线查询。历史运行登记时生成 run_id，但不把此 ID 伪装成原执行时已有的编号。
 
 - 当前已实现的状态摘要
-  - `RunRef.status` 使用 [models.py](models.py) 中的 `BoardStatus`；SQLite、JSON、命令行及表格导出均使用精确英文枚举值，`source_phase` 保留执行原件的阶段原文。
+  - `RunRef.status` 使用 [models.py](deepsink/models.py) 中的 `BoardStatus`；SQLite、JSON、命令行及表格导出均使用精确英文枚举值，`source_phase` 保留执行原件的阶段原文。
   - 执行阶段、暂停/失败分支、指标与审计结论的含义及优先级以该枚举的类说明为准。采样允许跳步；没有运行的任务显示 `defined`，暂停后的接续另建运行并设置 `resumed_from`。
   - 现有中文状态只在一次旧库写事务中迁移；读取严格匹配枚举，不接受别名。命名迁移保持 `updated_at`。这些是带采样时间的观察摘要，调度与实时进程核验尚未实现。
 
@@ -77,7 +77,7 @@ source 定位执行机上的定义。Run 的 metrics 保存已归属的指标数
   - `body` 是当前可编辑 Markdown，写目的、下一步、结论和资料链接。相对链接以首次来源目录为基准，来源为空时以仓库根目录为基准。
   - `updated_at` 是正文、状态或任务关联最近发生变化的 UTC 时间，执行机采样时间仍从服务器与运行读取。
 - `plan_tasks(plan_id, task_id)` 的两个外键组成主键，一份计划关联多个任务，一个 baseline 可供多个计划复用。创建来源沿 Task 的 source 追溯。
-- `plan_store.py` 提供创建、编辑、关联和查询，`scan/plan_migration.py` 整理旧文档并匹配现有任务。重复迁移保留当前人工编辑，新增计划及其关联在一个事务中完成。[日常命令](README.md#研究计划)
+- `plan_store.py` 提供创建、编辑、关联和查询，`scan/plan_migration.py` 整理旧文档并匹配现有任务。重复迁移保留当前人工编辑，新增计划及其关联在一个事务中完成。[日常命令](docs/commands.md#研究计划)
 
 ## 4. 调度事务与文件一致性
 
@@ -119,7 +119,7 @@ deepsink/
   - `models.py`：已实现的数据类定义。
   - `main.py`：argparse 入口，参数解析与调用；支持 `deepsink`。
   - `task_store.py`：当前任务和运行的表定义、明确字段读写、表结构升级与查询。
-  - `scan/`：扫描报告、旧库兼容、历史身份归属与导入，及可独立调用的 research index/status 提取；具体接口见 [README](README.md#python-接口与写入边界)。
+  - `scan/`：扫描报告、旧库兼容、历史身份归属与导入，及可独立调用的 research index/status 提取；具体接口见 [命令参考](docs/commands.md#python-接口与写入边界)。
   - `db.py`：共用 SQLite 连接、数据库类型校验与事务。
   - `query.py`：计划多任务查询、按配置筛选、进度与结果展示。
   - `queue.py` 负责批量入队、移出、调序与队列查询。`queue_preview.py` 根据 `queue_probe.py` 在各服采到的显存、计算进程、卡锁和原清单解释单卡资源条件。

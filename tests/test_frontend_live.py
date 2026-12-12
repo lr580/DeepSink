@@ -13,6 +13,25 @@ from deepsink.task_store import connect, insert_row
 
 
 class LiveProbeTests(unittest.TestCase):
+    def test_titled_cache_uses_stage_log_and_training_reads_current_epoch(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            directory = root / 'logs/board_worker/token'
+            directory.mkdir(parents=True)
+            cache = directory / 'cache.log'
+            cache.write_text('RAG cache[train]: 20%')
+            (directory / 'task_worker_state.json').write_text(json.dumps(dict(phase='cache_preparing', cache_log=str(cache))))
+            title = 'STMetaRAFTFusionReliabilityV3(GLA)@BasicTS'
+            self.assertEqual(live_probe.log_progress(root, 'logs/board_worker/token/cache.log', title), dict(phase='cache_preparing'))
+            cache.write_text('RAG cache[train]: 37%|xxx| 246/657 [36:58<1:01:43, 9.01s/it]\rRAG cache[train]: 38%|xxx| 247/657 [37:07<1:01:30, 9.01s/it]')
+            progress = live_probe.log_progress(root, 'logs/board_worker/token/cache.log', title)
+            self.assertEqual(progress['cache_progress'], dict(mode='train', completed=247, total=657, percent=37.6, elapsed='37:07', remaining='1:01:30'))
+            with cache.open('a') as stream:
+                stream.write('\rRAG cache[valid]: 0%| | 0/219 [00:00<?, ?it/s]')
+            self.assertEqual(live_probe.log_progress(root, 'logs/board_worker/token/cache.log', title)['cache_progress']['mode'], 'valid')
+            (directory / 'train.log').write_text('Epoch 1 / 200\ntraining batch 100\n')
+            self.assertEqual(live_probe.log_progress(root, 'logs/board_worker/token/train.log', title), dict(phase='training_started', epoch=1, epoch_budget=200))
+
     def test_titled_processes_collapse_children_and_keep_other_gpu_users(self):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder) / 'repo'
@@ -70,6 +89,15 @@ class LiveTaskLinkTests(unittest.TestCase):
         self.assertEqual(row['task_id'], 'single')
         self.assertIsNone(row['run_id'])
         self.assertEqual(row['log_path'], 'logs/single/train.log')
+
+    def test_controller_cache_log_links_to_dispatched_run_with_batch_definition(self):
+        from deepsink.task_store import encode
+        with connect(self.db, write=True) as con:
+            con.execute("UPDATE tasks SET source_path='logs/batch/batch.json' WHERE task_id='a'")
+            con.execute("INSERT INTO dispatches(token,task_id,server_id,gpu,state,request,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?)", ('dispatch-a', 'a', 'new', 1, 'running', encode({}), '2026-12-12', '2026-12-12'))
+        row = self.sample('logs/board_worker/dispatch-a/cache.log')
+        self.assertEqual((row['task_id'], row['run_id'], row['name']), ('a', 'run-dispatch-a', 'a'))
+        self.assertNotIn('task_id', self.sample('logs/board_worker/unknown/cache.log'))
 
     def test_shared_manifest_requires_a_matching_job_log(self):
         self.assertEqual(self.sample('logs/group/train.log')['ambiguous'], '同目录存在多条候选任务')

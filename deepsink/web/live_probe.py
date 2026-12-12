@@ -1,6 +1,8 @@
 """执行机上的只读进程采样，与 queue_probe 一起通过标准输入运行。"""
 
 import os
+import json
+import re
 import subprocess
 from collections import defaultdict
 from datetime import datetime, timezone
@@ -69,6 +71,41 @@ def disk_snapshot(root):
         return None
 
 
+def log_progress(root, log, entry):
+    """从当前进程输出和阶段证据识别建库，并有界读取轮次或建库批次。"""
+    phase = 'cache_preparing' if Path(entry).name == 'prepare_rag_cache.py' else 'training_started'
+    path = root / log
+    if not log:
+        return dict(phase=phase)
+    for state in path.parent.glob('*_worker_state.json'):
+        try:
+            value = json.loads(state.read_text())
+            if value.get('phase') == 'cache_preparing' and value.get('cache_log') in (log, str(path)):
+                phase = 'cache_preparing'
+                break
+        except (OSError, ValueError, AttributeError):
+            continue
+    try:
+        with path.open('rb') as stream:
+            stream.seek(max(0, path.stat().st_size - (65536 if phase == 'cache_preparing' else 2 * 1024 ** 2)))
+            text = stream.read().decode(errors='replace')
+        if phase == 'cache_preparing':
+            batches = re.findall(r'RAG cache\[(train|valid|test)\]:[^\r\n]*?(\d+)\s*/\s*(\d+)\s*\[([0-9:]+)(?:<([^,\]]+))?', text)
+            if batches:
+                mode, completed, total, elapsed, remaining = batches[-1]
+                completed, total = int(completed), int(total)
+                if 0 <= completed <= total and total > 0:
+                    return dict(phase=phase, cache_progress=dict(mode=mode, completed=completed, total=total, percent=round(100 * completed / total, 1), elapsed=elapsed, remaining=remaining))
+            return dict(phase=phase)
+        epochs = re.findall(r'Epoch\s+(\d+)\s*/\s*(\d+)', text)
+        if epochs:
+            epoch, budget = map(int, epochs[-1])
+            return dict(phase=phase, epoch=epoch, epoch_budget=budget)
+    except OSError:
+        pass
+    return dict(phase=phase)
+
+
 def live_snapshot(root):
     """识别仓库内的训练进程，并保留尚无法关联任务的 GPU 计算进程。"""
     from pathlib import PurePath
@@ -109,8 +146,7 @@ def live_snapshot(root):
                         break
                 except OSError:
                     pass
-            phase = 'cache_preparing' if PurePath(entry).name == 'prepare_rag_cache.py' else 'training_started'
-            seen[pid] = dict(pid=pid, parent=parent, config=config, entry=entry, log_path=log, gpus=[], training=True, phase=phase, **meta)
+            seen[pid] = dict(pid=pid, parent=parent, config=config, entry=entry, log_path=log, gpus=[], training=True, **meta)
         except (OSError, ValueError, IndexError):
             continue
     # DataLoader 子进程继承相同命令行；按训练父进程汇总 GPU，避免重复展示。
@@ -124,4 +160,7 @@ def live_snapshot(root):
     for pid, cards_used in by_pid.items():
         if pid not in seen:
             processes[pid] = dict(pid=pid, entry='', config='', log_path='', gpus=cards_used, training=False, **proc_meta(pid))
+    for item in processes.values():
+        if item['training']:
+            item.update(log_progress(root, item['log_path'], item['entry']))
     return dict(gpus=cards, processes=list(processes.values()), memory=memory_snapshot(), disk=disk_snapshot(root), sampled_at=datetime.now(timezone.utc).isoformat())

@@ -220,6 +220,7 @@ def live_server(db, identity):
         for row in con.execute('SELECT run_id,task_id FROM runs WHERE server_id=?', (identity,)):
             task_runs.setdefault(row['task_id'], []).append(row['run_id'])
         tasks = [dict(row) for row in con.execute('SELECT task_id,name,source_path FROM tasks WHERE source_path IS NOT NULL AND (server_id=? OR task_id IN (SELECT task_id FROM runs WHERE server_id=?))', (identity, identity))]
+        dispatches = {row['token']: dict(row) for row in con.execute('SELECT token,task_id FROM dispatches WHERE server_id=?', (identity,))} if con.execute("SELECT 1 FROM sqlite_master WHERE name='dispatches'").fetchone() else {}
     by_log = {}
     for row in runs:
         by_log.setdefault(row['log_path'], []).append(row)
@@ -238,6 +239,11 @@ def live_server(db, identity):
             return {'run_id': matches[0]['run_id'], 'task_id': task_id, 'name': by_task.get(task_id, {}).get('name')}, ''
         if matches:
             return None, '同一条日志对应多条运行'
+        log = PurePosixPath(proc.get('log_path') or '')
+        if log.parent.parent == PurePosixPath('logs/board_worker'):
+            dispatch = dispatches.get(log.parent.name)
+            if dispatch and dispatch['task_id'] in by_task:
+                return dict(task_id=dispatch['task_id'], run_id='run-' + dispatch['token'], name=by_task[dispatch['task_id']]['name']), ''
         if not (proc.get('training') and proc.get('log_path')):
             return None, ''
         found = directory_tasks(proc)

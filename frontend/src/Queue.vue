@@ -23,7 +23,7 @@ const epochSeconds=t=>{const epoch=t.epoch,budget=t.epoch_budget;if(t.resumed_fr
 const epochSpeed=t=>{const per=epochSeconds(t);return per?'约 '+perLabel(per)+'一轮':''}
 // 剩余时间按剩余轮次乘单轮耗时向上取整小时；轮次、总轮次或单轮耗时缺任一项时不显示，不用猜测值。
 const etaText=t=>{const per=epochSeconds(t),left=t.epoch_budget-t.epoch;if(!per||!Number.isFinite(left)||left<=0)return '';const hours=Math.ceil(left*per/3600);const days=Math.floor(hours/24);return '预计 '+(days?days+' 天'+(hours%24?' '+hours%24+' 时':''):hours+' 时')+'后完成'}
-const stateTip=t=>t.stale?'本次现场采样失败，当前显示的是已有记录，请在服务器页核对采样时间。':t.ambiguous?'现场进程无法唯一归属运行：'+t.ambiguous+'。已标为归属待核对，不沿用该任务旧运行的轮次与指标，请人工核对后再引用。':t.confirmed?(t.status==='cache_preparing'?'现场采样看到缓存准备进程：正在生成或复用检索缓存，训练尚未开始。':'现场采样看到训练进程仍在运行；轮次与总轮次来自最近一次实验记录同步。'):(t.status==='cache_preparing'?'执行记录显示处于准备缓存阶段，但本次现场采样没有看到对应进程，可能尚未启动、已结束或运行在其他机器上。':'执行记录显示训练已开始（因此标为训练中），本次现场采样未确认到进程，可能刚启动、已结束或运行在其他机器上。')
+const stateTip=t=>t.stale?'本次现场采样失败，当前显示的是已有记录，请在服务器页核对采样时间。':t.ambiguous?'现场进程无法唯一归属运行：'+t.ambiguous+'。已标为归属待核对，不沿用该任务旧运行的轮次与指标，请人工核对后再引用。':t.confirmed?(t.status==='cache_preparing'?'现场采样看到缓存准备进程：正在生成或复用检索缓存，训练尚未开始。':'现场采样看到训练进程仍在运行；轮次优先取当前进程日志，其次取最近一次实验记录同步。'):(t.status==='cache_preparing'?'执行记录显示处于准备缓存阶段，但本次现场采样没有看到对应进程，可能尚未启动、已结束或运行在其他机器上。':'执行记录显示训练已开始（因此标为训练中），本次现场采样未确认到进程，可能刚启动、已结束或运行在其他机器上。')
 const groups=(items,of)=>{const list=known.map(id=>({id,label:hosts[id],items:items.filter(t=>of(t)===id)}));const rest=items.filter(t=>!known.includes(of(t)));if(rest.length) list.push({id:'unspecified',label:'未指定',items:rest});return list}
 const activeGroups=computed(()=>groups(props.active,t=>t.server_id))
 const waitingGroups=computed(()=>groups(props.waiting||[],t=>t.server_id))

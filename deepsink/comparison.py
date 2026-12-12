@@ -128,7 +128,7 @@ def pending_items(sources, skipped):
         if source.get('status') == 'output_ambiguous':
             pending.append(dict(identity, category='output_ambiguous', reason='输出归属待核对，指标未经人工确认归属'))
         elif source.get('audit_state') != 'passed':
-            pending.append(dict(identity, category='missing_audit', reason='审计未通过' if source.get('audit_state') == 'failed' else '未登记审计通过记录'))
+            pending.append(dict(identity, category='missing_audit', reason='核验记录为未通过' if source.get('audit_state') == 'failed' else '没有找到核验记录'))
     return pending
 
 

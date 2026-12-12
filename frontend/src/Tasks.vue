@@ -23,15 +23,15 @@ function reset(){for(const k in f) f[k]=''}
 const serverOf=t=>{const id=latest(t).server_id||t.server_id;return hosts[id]||id||'—'}
 const queued=t=>props.board.queue.includes(t.task_id)
 const auditOf=r=>{const meta=r.audit_meta;return meta&&meta.passed===true?'passed':meta&&meta.passed===false?'failed':'missing'}
-const auditName=s=>({passed:'审计可支撑',failed:'审计未通过',missing:'未登记审计'}[s])
+const auditName=s=>({passed:'证据可引用',failed:'证据不可引用',missing:'证据待核验'}[s])
 const auditTone=s=>s==='passed'?'green':s==='failed'?'amber':''
 function health(t){
   const usable=t.runs.filter(r=>r.metrics),audited=usable.filter(r=>auditOf(r)==='passed'),failed=usable.filter(r=>auditOf(r)==='failed')
-  if(!t.runs.length)return{label:'没有运行',tone:'',usable:0,total:0,reason:'该任务还没有任何运行记录，既没有指标也没有审计可看'}
+  if(!t.runs.length)return{label:'没有运行',tone:'',usable:0,total:0,reason:'该任务还没有任何运行记录，既没有指标也没有核验记录可看'}
   if(!usable.length)return{label:'缺指标',tone:'amber',usable:0,total:t.runs.length,reason:'有 '+t.runs.length+' 条运行，但都没有登记可对比的指标'}
-  if(audited.length===usable.length)return{label:'审计可支撑',tone:'green',reason:usable.length+' 条有指标运行全部审计通过，可以进入正式比较'}
-  if(failed.length)return{label:'审计未通过',tone:'amber',reason:'有 '+failed.length+' 条运行审计结论为未通过，引用前需要复核'}
-  return{label:'缺审计',tone:'',reason:'有 '+(usable.length-audited.length)+' 条运行有指标但没有通过的审计记录；仍会显示在矩阵里'}
+  if(audited.length===usable.length)return{label:'证据可引用',tone:'green',reason:usable.length+' 条有指标运行的核验记录全部通过，可以进入正式比较'}
+  if(failed.length)return{label:'证据不可引用',tone:'amber',reason:'有 '+failed.length+' 条运行的核验记录为未通过，引用前需要复核'}
+  return{label:'证据待核验',tone:'',reason:'有 '+(usable.length-audited.length)+' 条运行有指标但没有通过的核验记录；仍会显示在矩阵里'}
 }
 const healths=computed(()=>Object.fromEntries(rows.value.map(t=>[t.task_id,health(t)])))
 </script>

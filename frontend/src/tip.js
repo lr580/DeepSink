@@ -19,6 +19,9 @@ function hide() {
 function place(el, text) {
   if (!text) return
   const node = ensureLayer()
+  // 弹窗用 showModal 进入顶层，挂在 body 的气泡会被挡在后面，因此提示层跟随打开的 dialog。
+  const host = el.closest('dialog[open]') || document.body
+  if (node.parentElement !== host) host.appendChild(node)
   node.textContent = text
   node.classList.add('on')
   node.style.left = '0px'

@@ -68,7 +68,7 @@ class BoardStatus(str, Enum):
     FAILED = 'failed'
     """ 执行文件记录失败；保留既有执行证据。 """
     PREFLIGHT_REVISED = 'preflight_revised'
-    """ 执行文件记录预检已修订；不证明训练已经开始。 """
+    """ 执行文件记录正式训练前的预检已改方案；不证明训练已经开始。 """
     BLOCKED_CACHE = 'blocked_cache'
     """ 执行因依赖的缓存准备失败而阻塞。 """
     BLOCKED_STAGE = 'blocked_stage'
@@ -118,11 +118,11 @@ STATUS_LABELS = {
     'paused': '已暂停',
     'completed': '已完成',
     'failed': '失败',
-    'preflight_revised': '预检已修订',
+    'preflight_revised': '方案已改未训练',
     'blocked_cache': '缓存依赖失败',
     'blocked_stage': '前序阶段失败',
     'metrics_available': '已有结果',
-    'audit_passed': '审计通过',
+    'audit_passed': '已完成',
     'output_ambiguous': '归属待核对',
 }
 """ 运行、任务与计划状态的中文标签，作为界面的唯一来源；未知状态由展示层回落原值。 """

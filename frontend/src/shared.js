@@ -18,6 +18,12 @@ export const statusName = s => s ? (statusLabels[s] || s) : '未知'
 // 蓝色仅由现场确认的进程使用，入库状态本身不能证明进程仍在运行。
 export const statusTone = s => ['active','completed','audit_passed','metrics_available'].includes(s) ? 'green' : ['failed','output_ambiguous','paused'].includes(s) ? 'amber' : ''
 export const dateTime = s => s ? new Date(s).toLocaleString('zh-CN', {hour12:false}) : '—'
+// 运行开始时间统一按北京时间展示；没有时区标记的原样显示并标注时区未知，不做平移。
+export function runStart(s) {
+  if (!s) return ''
+  if (!/(?:Z|[+-]\d{2}:?\d{2})$/.test(s)) return s + '（时区未知）'
+  return new Date(s).toLocaleString('zh-CN', {hour12:false,timeZone:'Asia/Shanghai'})
+}
 // 开始日期优先采用人工核实记录；缺失时区分排队任务、已有执行记录和历史记录。
 export function planStart(plan, tasks = [], full = false) {
   if (plan.started_at) return {text:full ? plan.started_at : plan.started_at.slice(0,10),hint:'计划实际开始时间 '+plan.started_at}

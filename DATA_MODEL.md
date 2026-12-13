@@ -29,6 +29,7 @@ SQLite 保存任务与运行、各预测步的指标和审计摘要。原件由�
   - `RunRef.status` 使用 [models.py](deepsink/models.py) 中的 `BoardStatus`；SQLite、JSON、命令行及表格导出均使用精确英文枚举值，`source_phase` 保留执行原件的阶段原文。
   - 执行阶段、暂停/失败分支、指标与审计结论的含义及优先级以该枚举的类说明为准。采样允许跳步；没有运行的任务显示 `defined`，暂停后的接续另建运行并设置 `resumed_from`。
   - 现有中文状态只在一次旧库写事务中迁移；读取严格匹配枚举，不接受别名。命名迁移保持 `updated_at`。这些是带采样时间的观察摘要，调度与实时进程核验尚未实现。
+  - `runs.started_at` 只取执行状态文件里的 `started_at`：带时区时换算成 UTC 入库，没有时区标记则保留原值，界面按北京时间展示并在无法判定时标注“时区未知”。取不到就保持为空，不由其它字段推算；重扫不覆盖已登记的值。
 
 启动回执拟为launch_receipt.json，至少记录task_id、run_id和state_path。task_id是任务编号，run_id是上表定义的运行编号，state_path相对于运行仓库指向实际状态文件。此前独立的launch_id/token合并进run_id。同次启动的网络重试沿用run_id，锁及回执应使用同一编号。
 

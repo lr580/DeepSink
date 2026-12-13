@@ -38,7 +38,7 @@ SCHEMA = (
        output_dir TEXT, log_path TEXT, resumed_from TEXT REFERENCES runs, status TEXT NOT NULL, source_phase TEXT,
        updated_at TEXT NOT NULL, config_path TEXT, result_path TEXT, audit_path TEXT, epoch INTEGER,
        metrics TEXT, audit_meta TEXT, epoch_budget INTEGER, input_len INTEGER, output_len INTEGER,
-       config_sha256 TEXT, definition_digest TEXT)''',
+       config_sha256 TEXT, definition_digest TEXT, started_at TEXT)''',
     'CREATE INDEX task_filter ON tasks(dataset,seed,model)',
     'CREATE INDEX run_task ON runs(task_id)',
     'CREATE INDEX run_output ON runs(server_id,output_dir)',
@@ -87,6 +87,9 @@ def connect(db, write=False):
                 con.execute('ALTER TABLE plans ADD COLUMN include_in_comparison INTEGER NOT NULL DEFAULT 1 CHECK(include_in_comparison IN (0,1))')
             if not any(row['name'] == 'gpu_ids' for row in con.execute('PRAGMA table_info(tasks)')):
                 con.execute('ALTER TABLE tasks ADD COLUMN gpu_ids TEXT')
+            if not any(row['name'] == 'started_at' for row in con.execute('PRAGMA table_info(runs)')):
+                # 只加列，不重建表；历史运行保持缺失，等重扫状态文件再补。
+                con.execute('ALTER TABLE runs ADD COLUMN started_at TEXT')
         yield con
         if refresh:
             refresh = bool(con.total_changes or con.execute('PRAGMA schema_version').fetchone()[0] != schema_version)
@@ -215,6 +218,7 @@ def select_tasks(db, servers=(), datasets=(), seeds=(), models=(), identities=()
             run = dict(row)
             run['status'] = BoardStatus(run['status']).value
             run.setdefault('source_phase', None)
+            run.setdefault('started_at', None)
             if 'metrics' in run:
                 for field in ('metrics', 'audit_meta'):
                     run[field] = json.loads(run[field]) if run[field] is not None else None

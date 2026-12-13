@@ -194,6 +194,8 @@ class RunRef:
     """ 看板最近记录到这次运行发生变化的时间（UTC）；尚未登记时为空。 """
     epoch: Optional[int] = None
     """ 运行状态文件记载的训练轮次；缺少可靠数值时为空。 """
+    started_at: Optional[str] = None
+    """ 运行状态文件记载的开始时间；带时区时换算成 UTC ISO 字符串，原值缺时区标记则原样保留，缺失或无法解析时为空。 """
     config_path: Optional[str] = None
     """ 执行机仓库中的实际配置相对路径，未知时为空。 """
     result_path: Optional[str] = None

@@ -2,6 +2,7 @@
 
 import json
 from collections import Counter, defaultdict
+from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
 from uuid import NAMESPACE_URL, uuid5
 
@@ -46,6 +47,18 @@ def state_epoch(state):
     """只采用状态原件中的非负整数轮次，缺失的轮次保持未知。"""
     epoch = state.get('epoch')
     return epoch if type(epoch) is int and epoch >= 0 else None
+
+
+def state_started_at(state):
+    """只采用状态原件中的开始时间：带时区换算成 UTC，无时区标记原样保留，无法解析视为缺失。"""
+    value = state.get('started_at')
+    if not isinstance(value, str):
+        return None
+    try:
+        stamp = datetime.fromisoformat(value)
+    except ValueError:
+        return None
+    return stamp.astimezone(timezone.utc).isoformat(timespec='microseconds') if stamp.tzinfo else value
 
 
 def declared_model(values):
@@ -235,7 +248,7 @@ def extract(report, documents, bindings=None):
             run_tag=row['values'].get('run_tag') or row['values'].get('tag'),
             output_dir=output['location']['path'] if output else None, log_path=log if has_log else None,
             resumed_from=stable('run', entries[previous[i]]) if i in previous else None,
-            status=status, source_phase=phase, epoch=state_epoch(state), config_path=paths.get(config),
+            status=status, source_phase=phase, epoch=state_epoch(state), started_at=state_started_at(state), config_path=paths.get(config),
             metrics=metric_values(metrics.get(metric)), audit_meta=audit_metadata(audit), definition_digest=definition(row),
             epoch_budget=output_values.get('epochs', row['values'].get('epochs')),
             input_len=output_values.get('input_len', config_meta.get('input_len')),
@@ -285,7 +298,7 @@ def extract(report, documents, bindings=None):
         config_meta = documents.get(first_path(row, 'config'), {})
         phase = state.get('phase') or state.get('state')
         task.runs.append(RunRef(identity('run', loc), loc, output_dir=loc.path,
-            log_path=log, epoch=state_epoch(state),
+            log_path=log, epoch=state_epoch(state), started_at=state_started_at(state),
             status=BoardStatus.from_evidence(phase, has_metrics=bool(metric), audit_passed=audit.get('values', {}).get('passed') is True), source_phase=phase,
             config_path=paths.get(first_path(row, 'config')), result_path=paths.get(metric),
             metrics=metric_values(metrics.get(metric)), audit_meta=audit_metadata(audit), epoch_budget=values.get('epochs'),

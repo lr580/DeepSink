@@ -105,11 +105,12 @@ def extend_results(results, extra):
     return type(results)(results=list(results.results) + list(extra.results))
 
 
-def baseline_selection(key, models=()):
+def baseline_selection(key, models=(), datasets=()):
     """读取选中的文献基准，返回（基准集说明, 结果记录, 来源行）；未选模型时记录与来源为空。
 
     结果记录的 MAPE 保持百分数，来源行带 origin='baseline'，供页面分组与导出标注来源；
-    模型名不在预设中时报错，避免拼错后静默少行。
+    模型名不在预设中时报错，避免拼错后静默少行；datasets 非空时只保留选中数据集列上的基准行，
+    让按数据集筛选后的列与基准行保持同一范围。
     """
     config, rows, filter_text = _load(key)
     meta = _describe(key, config, filter_text, rows)
@@ -118,6 +119,7 @@ def baseline_selection(key, models=()):
     unknown = [model for model in wanted if model not in known]
     if unknown:
         raise ValueError('基准集 ' + config.key + ' 中没有这些模型：' + '、'.join(unknown))
+    scope = set(datasets)
     library = _library()
     records = library['results']()
     sources = []
@@ -129,6 +131,8 @@ def baseline_selection(key, models=()):
     split = config.filters.get('split') or ''
     for row in rows:
         if row['model'] not in selected:
+            continue
+        if scope and row['dataset'] not in scope:
             continue
         source = dict(origin='baseline', baseline_set=key, baseline_key=config.key, baseline_filter=filter_text, model=row['model'], dataset=row['dataset'], venue=row['venue'], year=row['year'], ccf=row['ccf'], cite=row['cite'], paper=row['source'], note=row['note'], run_id=None, task_id=None, server_id=None, seed=None, condition=_condition(row), status=None, audit_state=None, input_len=in_len if type(in_len) is int else -1, output_len=out_len if type(out_len) is int else -1, result_path=None, audit_path=None, config_path=None, updated_at=None)
         records.append(library['result'](model=row['model'], dataset=row['dataset'], evaluateResult=library['evaluate'](row['mae'], row['mape'], row['rmse']), split=split, inLen=source['input_len'], outLen=source['output_len'], horizon=-1, tags='baseline,' + config.key, source=json.dumps(source, ensure_ascii=False, sort_keys=True)))

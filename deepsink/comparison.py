@@ -519,7 +519,7 @@ def export_results(db, output=None, fmt='csv', *, root=None, servers=(), dataset
     # 文献基准只追加到本次导出数据里；任务、覆盖数、待补项与计划分组仍按自有运行计算。
     baseline_meta, baseline_rows, baseline_sources = (None, None, [])
     if baselines:
-        baseline_meta, baseline_rows, baseline_sources = baseline_selection(*baselines)
+        baseline_meta, baseline_rows, baseline_sources = baseline_selection(*baselines, datasets=datasets)
         if len(baseline_rows):
             data['results'] = extend_results(data['results'], baseline_rows)
             data['sources'] = [*data['sources'], *baseline_sources]

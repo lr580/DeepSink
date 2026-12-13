@@ -284,6 +284,36 @@ class LibraryIntegrationTests(unittest.TestCase):
         models = [call.args[4] for call in task_store.select_tasks.call_args_list]
         self.assertEqual(models, [['V3', 'GWNet'], ['V3', 'GWNet'], []])
 
+    def test_dataset_filter_limits_columns_coverage_pending_and_export(self):
+        """数据集筛选按列取数：矩阵只留选中数据集的列，覆盖数、待补项与导出收到同一份数据集范围。"""
+        from deepsink.web.service import comparison_data, export_download
+        tasks = sample()
+        third = copy.deepcopy(tasks[0])
+        third.update(task_id='task-three', dataset='GLA', name='GLA 运行')
+        third['runs'][0].update(run_id='run_three')
+        broken = copy.deepcopy(third)
+        broken.update(task_id='task-four', name='GLA 缺指标')
+        broken['runs'][0].update(run_id='run_four', metrics={})
+        tasks.extend([third, broken])
+        plans = [dict(plan_id='A', title='主对比', task_ids=['task-one', 'task-two', 'task-three', 'task-four'])]
+
+        def filtered(db, servers=(), datasets=(), seeds=(), models=(), identities=(), **kwargs):
+            return [task for task in tasks if not datasets or task['dataset'] in datasets]
+
+        with mock.patch('deepsink.task_store.select_tasks', side_effect=filtered) as select, mock.patch('deepsink.plan_store.select_plans', return_value=plans):
+            both = comparison_data('unused.db', {'plan': ['A'], 'datasets': ['GLA,SD']})
+            only_gla = comparison_data('unused.db', {'plan': ['A'], 'datasets': ['GLA']})
+            narrowed = comparison_data('unused.db', {'plan': ['A'], 'datasets': ['GLA,SD'], 'dataset': ['SD']})
+            export_download('unused.db', {'mode': ['plan'], 'plan': ['A'], 'format': ['csv'], 'datasets': ['GLA']})
+            scopes = [call.args[2] for call in select.call_args_list]
+        self.assertEqual({dataset for dataset, _ in both['columns']}, {'SD', 'GLA'})
+        self.assertEqual([dataset for dataset, _ in only_gla['columns']], ['GLA', 'GLA', 'GLA'])
+        self.assertEqual([dataset for dataset, _ in narrowed['columns']], ['SD', 'SD', 'SD'])
+        self.assertEqual([(item['covered'], item['tasks']) for item in only_gla['coverage']], [(1, 2)])
+        self.assertEqual({item['category'] for item in only_gla['pending']}, {'missing_metrics'})
+        self.assertEqual({source['dataset'] for row in only_gla['rows'] for items in row['sources'].values() for source in items}, {'GLA'})
+        self.assertEqual(scopes, [['GLA', 'SD'], ['GLA'], ['SD'], ['GLA']])
+
     def test_partial_nonfinite_and_invalid_scopes_are_not_silently_compared(self):
         tasks = sample()
         tasks[0]['runs'][0]['metrics']['overall']['MAPE'] = float('inf')

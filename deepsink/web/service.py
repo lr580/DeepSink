@@ -238,6 +238,15 @@ def model_scope(params):
     return list(dict.fromkeys(part for value in params.get('model', []) for part in value.split(',') if part))
 
 
+def dataset_scope(params):
+    """读取页面勾选的数据集列；用逗号分隔可一次传多个，与数据集下拉同时出现时取交集，空列表表示不按数据集筛列。"""
+    scope = list(dict.fromkeys(part for value in params.get('datasets', []) for part in value.split(',') if part))
+    picked = [part for value in params.get('dataset', []) for part in value.split(',') if part]
+    if not scope:
+        return picked
+    return [name for name in scope if not picked or name in picked]
+
+
 def custom_data(db, params):
     """读取自选运行，返回数值、配对结论与相对基准的差值；页面与自选导出共用同一份口径。"""
     runs = [part for value in params.get('runs', []) for part in value.split(',') if part]
@@ -255,12 +264,12 @@ def comparison_data(db, params):
     if mode == 'custom':
         return custom_data(db, params)
     ids = plan_scope(params) if mode == 'all' else params.get('plan', [])
-    data = load_comparison(db, servers=params.get('server', []), datasets=params.get('dataset', []), models=model_scope(params), seeds=[int(v) for v in params.get('seed', [])], horizon=int(params.get('horizon', [-1])[0]), plans=ids)
+    data = load_comparison(db, servers=params.get('server', []), datasets=dataset_scope(params), models=model_scope(params), seeds=[int(v) for v in params.get('seed', [])], horizon=int(params.get('horizon', [-1])[0]), plans=ids)
     extras = dict(scope=data['scope'], coverage=data['coverage'], pending=data['pending'])
     baseline_meta = None
     baseline = baseline_scope(params)
     if baseline:
-        baseline_meta, baseline_results, baseline_sources = baseline_selection(*baseline)
+        baseline_meta, baseline_results, baseline_sources = baseline_selection(*baseline, datasets=dataset_scope(params))
         if len(baseline_results):
             data['results'] = extend_results(data['results'], baseline_results)
             data['sources'] = [*data['sources'], *baseline_sources]
@@ -330,7 +339,7 @@ def export_download(db, params):
     extras = ['json'] if fmt == 'json' else []
     with tempfile.TemporaryDirectory(prefix='board-export-') as folder:
         report = Path(folder) / 'report'
-        export_results(db, report, kind, servers=params.get('server', []), datasets=params.get('dataset', []), models=model_scope(params), horizon=horizon, plans=plans, single_sheet=single_sheet, extras=extras, baselines=baseline_scope(params))
+        export_results(db, report, kind, servers=params.get('server', []), datasets=dataset_scope(params), models=model_scope(params), horizon=horizon, plans=plans, single_sheet=single_sheet, extras=extras, baselines=baseline_scope(params))
         payload = (report / name).read_bytes()
     scope = 'overall' if horizon == -1 else 'horizon-' + str(horizon)
     label = 'all-plans' if mode == 'all' else '-'.join(plans)

@@ -272,6 +272,18 @@ class LibraryIntegrationTests(unittest.TestCase):
                 with self.subTest(params=params), self.assertRaisesRegex(ValueError, reason):
                     export_download('unused.db', params)
 
+    def test_experiment_model_filter_reaches_page_matrix_and_export(self):
+        """实验模型筛选按模型取数：页面矩阵与导出收到同一份模型清单，不筛选时不传。"""
+        from deepsink.web.service import comparison_data, export_download
+        plans = [dict(plan_id='A', title='主对比', task_ids=['task-one', 'task-two'])]
+        with mock.patch('deepsink.plan_store.select_plans', return_value=plans):
+            comparison_data('unused.db', {'plan': ['A'], 'model': ['V3,GWNet']})
+            export_download('unused.db', {'mode': ['plan'], 'plan': ['A'], 'format': ['csv'], 'model': ['V3,GWNet']})
+            comparison_data('unused.db', {'plan': ['A']})
+        from deepsink import task_store
+        models = [call.args[4] for call in task_store.select_tasks.call_args_list]
+        self.assertEqual(models, [['V3', 'GWNet'], ['V3', 'GWNet'], []])
+
     def test_partial_nonfinite_and_invalid_scopes_are_not_silently_compared(self):
         tasks = sample()
         tasks[0]['runs'][0]['metrics']['overall']['MAPE'] = float('inf')

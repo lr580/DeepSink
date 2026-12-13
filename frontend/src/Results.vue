@@ -133,15 +133,15 @@ watch([mode,()=>customRuns.value.join(','),()=>baseId.value,()=>props.revision],
   }catch(e){if(id===customSequence){customError.value=e.message;custom.value={mode:'custom',base:'',runs:[],scopes:[],missing:[],note:''}}}finally{if(id===customSequence)customBusy.value=false}
 },{immediate:true})
 const labels=computed(()=>Object.keys(result.value.rows[0]?.label||{}))
-// 默认顺序沿用结果库预设：选了基准集按该预设的首个数据集（LargeST 是 SD，PEMS0x 是 PEMS03）的 MAE 升序，未选基准按表内第一列数据集的 MAE 升序；缺值行排在后面。
+// 默认顺序沿用结果库预设：选了基准集按该预设的首个数据集（LargeST 是 SD，PEMS0x 是 PEMS03）的 MAE 降序，未选基准按表内第一列数据集的 MAE 降序，最差的排最上面；缺值行排在后面。
 const defaultOrder=computed(()=>{const columns=result.value.columns||[],first=(columns[0]||[])[0],wanted=baselineSet.value==='largest'?'SD':baselineSet.value==='pems'?'PEMS03':first;const mae=name=>columns.findIndex(([dataset,metric])=>dataset===name&&metric==='MAE');return mae(wanted)>=0?mae(wanted):mae(first)})
-// 基准行与自有运行混排：默认按上面的 MAE 升序，点表头时改为按该列排序并覆盖默认顺序；同列最优/次优覆盖全部行。
+// 基准行与自有运行混排：默认按上面的 MAE 降序（与论文表格一致，最好的在下面），点表头时改为按该列排序并覆盖默认顺序；同列最优/次优覆盖全部行。
 const rows=computed(()=>{
   const items=result.value.rows.filter(r=>matches(term.value,...Object.values(r.label)))
   const {col,dir}=sort.value
   if(col>=0)return items.sort((a,b)=>a.values[col]==null?1:b.values[col]==null?-1:dir*(a.values[col]-b.values[col]))
   const order=defaultOrder.value
-  return order<0?items:items.sort((a,b)=>(a.values[order]==null?1:0)-(b.values[order]==null?1:0)||a.values[order]-b.values[order])
+  return order<0?items:items.sort((a,b)=>(a.values[order]==null?1:0)-(b.values[order]==null?1:0)||b.values[order]-a.values[order])
 })
 // 基准条件只展示划分、标签与窗口；overall 是基准唯一可比的预测步，不再重复显示。
 const baselineFilterText=computed(()=>String(baselineCatalog.value?.filter_text||result.value.baseline?.filter_text||'').replace(/\s*·\s*overall$/,''))

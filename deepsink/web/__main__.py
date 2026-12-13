@@ -12,7 +12,7 @@ from urllib.parse import parse_qs, unquote, urlsplit
 from .. import DEFAULT_DB, config
 from ..controller import Controller, dispatch_preview
 from ..servers import SERVERS
-from .service import Sync, baseline_set, board_data, comparison_data, export_download, live_server, queue_change, save_plan
+from .service import Sync, baseline_set, board_data, comparison_data, export_download, live_server, queue_change, run_curves, save_plan
 
 DEV_ORIGINS = {'http://127.0.0.1:5173', 'http://localhost:5173'}
 """ 允许写请求的开发代理来源；只放行本机 5173（vite），其它来源仍按同源校验拒绝。 """
@@ -98,6 +98,8 @@ class Handler(SimpleHTTPRequestHandler):
                 result = self.server.controller.status()
             elif url.path in {'/api/live/' + s for s in SERVERS}:
                 result = live_server(self.server.db, url.path.rsplit('/', 1)[1])
+            elif url.path == '/api/run-curves':
+                result = run_curves(self.server.db, parse_qs(url.query))
             else:
                 return self.payload({'error': '接口不存在'}, 404)
             self.payload(result)

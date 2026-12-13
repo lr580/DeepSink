@@ -2,6 +2,7 @@
 import {computed,onMounted,onUnmounted,ref} from 'vue'
 import {ListOrdered} from 'lucide-vue-next'
 import CopyId from './CopyId.vue'
+import RunCurves from './RunCurves.vue'
 import Tag from './Tag.vue'
 import {tip} from './tip'
 import {cacheProgressText,dateTime,hosts,num,statusName} from './shared'
@@ -36,4 +37,4 @@ const runFacts=computed(()=>run.value?[['服务器',hosts[run.value.server_id]||
 <dl class="facts"><dt>任务编号</dt><dd><CopyId :value="task.task_id"/></dd><dt>最近状态</dt><dd><Tag :value="task.status"/></dd><template v-for="[k,v] in taskFacts"><dt>{{k}}</dt><dd>{{v??'—'}}</dd></template><dt>关联计划</dt><dd><template v-if="linked.length"><button v-for="p in linked" class="link chip-link" v-tip="'打开计划详情'" @click="$emit('openPlan',p.plan_id)">{{p.title}}</button></template><template v-else>—</template></dd></dl>
 <h3>运行历史 <span class="count">{{task.runs.length}}</span></h3><select class="wide" v-if="task.runs.length" v-model="selected" aria-label="运行记录" v-tip="'切换下方展示的运行记录'"><option v-for="r in task.runs" :value="r.run_id">{{hosts[r.server_id]}} · {{r.run_tag||r.run_id}} · {{r.run_id}}</option></select><p v-else class="empty-inline">尚无运行记录</p>
 <template v-if="run"><div class="detail-title"><div><small>当前运行</small><h3>{{run.run_tag||run.run_id}}</h3></div><Tag :value="run.status"/></div><div class="table-wrap" v-if="run.metrics"><table><thead><tr><th>预测步</th><th>MAE</th><th>RMSE</th><th>MAPE (%)</th></tr></thead><tbody><tr v-for="(m,scope) in run.metrics"><td>{{scope}}</td><td>{{num(m?.MAE)}}</td><td>{{num(m?.RMSE)}}</td><td>{{num(typeof m?.MAPE==='number'?m.MAPE*100:null)}}</td></tr></tbody></table></div><p class="empty-inline" v-else>尚无指标</p>
-<dl class="facts"><dt>运行编号</dt><dd><CopyId :value="run.run_id"/></dd><dt>当前轮次</dt><dd v-tip="'最近一次采样看到的训练轮次 / 配置声明的总轮次'">{{run.epoch??'—'}} / {{run.epoch_budget??'—'}}</dd><dt>可恢复轮次</dt><dd v-tip="'可接续的轮次取最近采样轮次；权重是否保留需在执行机确认'">{{run.epoch??'—'}}</dd><dt>预计剩余</dt><dd v-tip="eta.reason">{{eta.text}}</dd><dt>阶段原文</dt><dd><code>{{run.source_phase||'—'}}</code></dd><dt>最近采样</dt><dd v-tip="sampled.reason">{{sampled.text}}</dd><template v-for="[k,v] in runFacts"><dt>{{k}}</dt><dd>{{v??'—'}}</dd></template></dl></template></template>
+<dl class="facts"><dt>运行编号</dt><dd><CopyId :value="run.run_id"/></dd><dt>当前轮次</dt><dd v-tip="'最近一次采样看到的训练轮次 / 配置声明的总轮次'">{{run.epoch??'—'}} / {{run.epoch_budget??'—'}}</dd><dt>可恢复轮次</dt><dd v-tip="'可接续的轮次取最近采样轮次；权重是否保留需在执行机确认'">{{run.epoch??'—'}}</dd><dt>预计剩余</dt><dd v-tip="eta.reason">{{eta.text}}</dd><dt>阶段原文</dt><dd><code>{{run.source_phase||'—'}}</code></dd><dt>最近采样</dt><dd v-tip="sampled.reason">{{sampled.text}}</dd><template v-for="[k,v] in runFacts"><dt>{{k}}</dt><dd>{{v??'—'}}</dd></template></dl><RunCurves v-if="run" :run="run"/></template></template>

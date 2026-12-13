@@ -4,6 +4,7 @@ import json
 import re
 import shlex
 import tempfile
+import time
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
@@ -20,13 +21,129 @@ from ..models import STATUS_LABELS, Plan
 from ..plan_store import change_links, create_plan, edit_plan, select_plans
 from ..queue import edit_queue, list_queue
 from ..servers import SERVERS, remote_command, ssh_connection
-from ..task_store import REPO, connect, read_snapshot, select_tasks
+from ..task_store import REPO, connect, contained, read_snapshot, select_tasks
 
 WRAPPER = config.SSH_WRAPPER
 """ 研究工作区里的 SSH 包装器入口。 """
 
 REPO_SIZE_CACHE = {}
 """ 按服务器缓存 du 结果；成功缓存 10 分钟，失败缓存 2 分钟，避免每次采样都跑 du。 """
+
+CURVE_TAGS = ('val/MAE', 'train/loss', 'val/RMSE', 'train/lr')
+""" 训练曲线阶段 0 支持的标量白名单；客户端只能选择这里列出的指标，不能扩展抓取范围。 """
+
+CURVE_PREFIXES = ('checkpoints/', 'logs/')
+""" 允许读取曲线的仓库内目录前缀；执行目录来自运行记录，仍在此处再校验一次。 """
+
+CURVE_BYTES = 8 * 1024 * 1024
+""" 单次读取的 event 文件合计上限；200 轮实测约 123 KB，超过上限时退回无逐轮记录提示。 """
+
+CURVE_POINTS = 2000
+""" 单条曲线最多返回的点数；超过时按等步长抽稀，避免响应过大。 """
+
+CURVE_CACHE = {}
+""" 曲线抓取缓存：(server_id, run_id, output_dir) -> (单调时钟, 结果)；到期后重新读取。 """
+
+CURVE_SCRIPT = '''
+import glob
+import json
+import os
+
+root = __ROOT__
+relative = __RELATIVE__
+tags = __TAGS__
+limit = __LIMIT__
+points = __POINTS__
+
+
+def answer(payload):
+    """把结果写成一行 JSON 后结束；错误也走同一通道，由看板转成可读提示。"""
+    print(json.dumps(payload, ensure_ascii=False, allow_nan=False))
+    raise SystemExit(0)
+
+
+base = os.path.realpath(os.path.join(root, relative))
+if base != root and not base.startswith(root + os.sep):
+    answer({'error': '执行目录越出仓库：' + relative})
+if not os.path.isdir(base):
+    answer({'source': 'none', 'reason': '执行目录已不存在：' + relative})
+files = sorted(glob.glob(os.path.join(base, 'tensorboard', 'events.out.tfevents.*')))
+if not files:
+    answer({'source': 'none', 'reason': '该运行没有 tensorboard 事件文件'})
+total = sum(os.path.getsize(path) for path in files)
+if total > limit:
+    answer({'source': 'none', 'reason': '事件文件合计 ' + str(total) + ' 字节，超过单次读取上限'})
+try:
+    from tensorboard.backend.event_processing.event_accumulator import EventAccumulator
+    events = EventAccumulator(os.path.join(base, 'tensorboard'), size_guidance={'scalars': 0})
+    events.Reload()
+    available = events.Tags()['scalars']
+except Exception as error:
+    answer({'error': '读取 tensorboard 失败：' + str(error)})
+series = {}
+missing = []
+for tag in tags:
+    if tag not in available:
+        missing.append(tag)
+        continue
+    scalars = events.Scalars(tag)
+    stride = max(1, len(scalars) // points)
+    picked = scalars[::stride]
+    series[tag] = {'step': [int(item.step) for item in picked], 'value': [round(float(item.value), 6) for item in picked]}
+if not series:
+    answer({'source': 'none', 'reason': '事件文件里没有需要的曲线：' + ', '.join(tags)})
+answer({'source': 'tensorboard', 'series': series, 'missing': missing, 'files': len(files), 'bytes': total, 'mtime': max(os.path.getmtime(path) for path in files)})
+'''
+""" 执行机侧的只读 curve 脚本：校验路径落在仓库内，再解析 tensorboard 标量并输出一行 JSON。 """
+
+
+def run_curves(db, params):
+    """按运行编号读取一次 tensorboard 曲线；只读、不写库，路径只取运行记录里的执行目录。
+
+    阶段 0 只支持 tensorboard 源：没有事件文件时返回 source=none 及原因，由页面提示无逐轮记录，
+    不报错。路径先按运行记录反查服务器，再校验前缀与仓库边界；远端脚本会再校验一次。
+    """
+    run_id = (params.get('run_id') or [''])[0].strip()
+    if not run_id:
+        raise ValueError('需要 run_id')
+    with read_snapshot(db) as con:
+        row = con.execute('SELECT run_id,server_id,output_dir,status FROM runs WHERE run_id=?', (run_id,)).fetchone()
+    if row is None:
+        raise ValueError('运行记录不存在：' + run_id)
+    server = SERVERS.get(row['server_id'])
+    if server is None:
+        raise ValueError('运行记录的服务器未在连接配置中：' + str(row['server_id']))
+    relative = (row['output_dir'] or '').strip().strip('/')
+    if not relative:
+        return dict(run_id=run_id, server_id=server.server_id, source='none', reason='该运行没有登记执行目录')
+    if not relative.startswith(CURVE_PREFIXES):
+        raise ValueError('执行目录不在允许读取的范围内：' + relative)
+    contained(config.WORKSPACE, relative)
+    now = time.monotonic()
+    cached = CURVE_CACHE.get((server.server_id, run_id, relative))
+    if cached and now - cached[0] < (60 if row['status'] == 'training_started' else 300):
+        return dict(cached[1], cached=True)
+    script = (CURVE_SCRIPT.replace('__ROOT__', ascii(server.repo_root))
+              .replace('__RELATIVE__', ascii(relative))
+              .replace('__TAGS__', ascii(list(CURVE_TAGS)))
+              .replace('__LIMIT__', str(CURVE_BYTES))
+              .replace('__POINTS__', str(CURVE_POINTS)))
+    result = remote_command(WRAPPER, server, shlex.quote(server.python_bin) + ' -', stdin=script, timeout=20)
+    if result.returncode:
+        raise ValueError(result.stderr.strip() or 'SSH 读取曲线失败')
+    try:
+        payload = json.loads(result.stdout)
+    except ValueError as exc:
+        raise ValueError('执行机返回的不是 JSON 曲线数据') from exc
+    if not isinstance(payload, dict):
+        raise ValueError('执行机返回的曲线数据格式不正确')
+    if payload.get('error'):
+        raise ValueError(payload['error'])
+    value = dict(run_id=run_id, server_id=server.server_id, sampled_at=datetime.now(timezone.utc).isoformat(), **payload)
+    if len(CURVE_CACHE) > 256:
+        CURVE_CACHE.pop(min(CURVE_CACHE, key=lambda item: CURVE_CACHE[item][0]))
+    CURVE_CACHE[(server.server_id, run_id, relative)] = (now, value)
+    return dict(value, cached=False)
 
 
 def plan_rules_preview(plan):
@@ -116,6 +233,11 @@ def plan_scope(params):
     return list(dict.fromkeys(values)) or ['0']
 
 
+def model_scope(params):
+    """读取页面勾选的实验模型；用逗号分隔可一次传多个，空列表表示不筛自有运行。"""
+    return list(dict.fromkeys(part for value in params.get('model', []) for part in value.split(',') if part))
+
+
 def custom_data(db, params):
     """读取自选运行，返回数值、配对结论与相对基准的差值；页面与自选导出共用同一份口径。"""
     runs = [part for value in params.get('runs', []) for part in value.split(',') if part]
@@ -133,7 +255,7 @@ def comparison_data(db, params):
     if mode == 'custom':
         return custom_data(db, params)
     ids = plan_scope(params) if mode == 'all' else params.get('plan', [])
-    data = load_comparison(db, servers=params.get('server', []), datasets=params.get('dataset', []), models=params.get('model', []), seeds=[int(v) for v in params.get('seed', [])], horizon=int(params.get('horizon', [-1])[0]), plans=ids)
+    data = load_comparison(db, servers=params.get('server', []), datasets=params.get('dataset', []), models=model_scope(params), seeds=[int(v) for v in params.get('seed', [])], horizon=int(params.get('horizon', [-1])[0]), plans=ids)
     extras = dict(scope=data['scope'], coverage=data['coverage'], pending=data['pending'])
     baseline_meta = None
     baseline = baseline_scope(params)
@@ -208,7 +330,7 @@ def export_download(db, params):
     extras = ['json'] if fmt == 'json' else []
     with tempfile.TemporaryDirectory(prefix='board-export-') as folder:
         report = Path(folder) / 'report'
-        export_results(db, report, kind, servers=params.get('server', []), datasets=params.get('dataset', []), horizon=horizon, plans=plans, single_sheet=single_sheet, extras=extras, baselines=baseline_scope(params))
+        export_results(db, report, kind, servers=params.get('server', []), datasets=params.get('dataset', []), models=model_scope(params), horizon=horizon, plans=plans, single_sheet=single_sheet, extras=extras, baselines=baseline_scope(params))
         payload = (report / name).read_bytes()
     scope = 'overall' if horizon == -1 else 'horizon-' + str(horizon)
     label = 'all-plans' if mode == 'all' else '-'.join(plans)

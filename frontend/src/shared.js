@@ -38,6 +38,11 @@ export function planStart(plan, tasks = [], full = false) {
   if (linked.length === identities.size) return {text:'尚未启动',hint:'计划尚无关联运行记录'}
   return {text:'开始时间待补',hint:'当前任务资料不完整，计划开始时间尚待核实补录'}
 }
+// 计划列表按开始时间排序时复用 planStart 的口径：日期统一成 YYYY-MM-DD 再比较，无法确认日期的返回空串，由调用方统一沉底。
+export function planStartDate(plan, tasks = []) {
+  const matched = /^(\d{4})[-/](\d{1,2})[-/](\d{1,2})$/.exec(planStart(plan, tasks).text.trim())
+  return matched ? matched[1] + '-' + matched[2].padStart(2, '0') + '-' + matched[3].padStart(2, '0') : ''
+}
 export const num = n => typeof n === 'number' ? n.toLocaleString('en-US',{maximumFractionDigits:4}) : '—'
 export const latest = t => t.runs.at(-1) || {}
 export const cacheProgressText = p => p ? p.completed + ' / ' + p.total : ''

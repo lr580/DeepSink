@@ -71,6 +71,17 @@ def disk_snapshot(root):
         return None
 
 
+def epoch_span(samples):
+    """按日志里各轮开始时间算最近 3 轮的平均单轮耗时；不足 3 轮时用已有间隔，没有有效间隔返回 None。"""
+    try:
+        times = [datetime.strptime(stamp, '%Y-%m-%d %H:%M:%S,%f') for stamp in samples]
+    except (TypeError, ValueError):
+        return None
+    gaps = [(later - earlier).total_seconds() for earlier, later in zip(times, times[1:])]
+    gaps = [gap for gap in gaps if gap > 0][-3:]
+    return round(sum(gaps) / len(gaps), 3) if gaps else None
+
+
 def log_progress(root, log, entry):
     """从当前进程输出和阶段证据识别建库，并有界读取轮次或建库批次。"""
     phase = 'cache_preparing' if Path(entry).name == 'prepare_rag_cache.py' else 'training_started'
@@ -100,7 +111,11 @@ def log_progress(root, log, entry):
         epochs = re.findall(r'Epoch\s+(\d+)\s*/\s*(\d+)', text)
         if epochs:
             epoch, budget = map(int, epochs[-1])
-            return dict(phase=phase, epoch=epoch, epoch_budget=budget)
+            # 轮次行带日志时间戳时才能算单轮耗时；取最近 4 行得到最多 3 个间隔。
+            stamps = re.findall(r'(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2},\d{3})[^\r\n]*?Epoch\s+\d+\s*/\s*\d+', text)
+            # 每轮训练结束时打印 Result <train>；最近一条的时间即上一轮训练结束时间。
+            finished = re.findall(r'(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}),\d{3} - [^\r\n]*?Result <train>:', text)
+            return dict(phase=phase, epoch=epoch, epoch_budget=budget, epoch_seconds=epoch_span(stamps[-4:]), epoch_finished_at=finished[-1] if finished else None)
     except OSError:
         pass
     return dict(phase=phase)

@@ -35,7 +35,7 @@ class PlanExportTests(unittest.TestCase):
         self.assertIn('[报告](experiments/results/report.md#summary)', rendered)
         self.assertIn('gla_seed_43', rendered)
         self.assertIn('MAE 20.250000', rendered)
-        self.assertIn('审计通过', rendered)
+        self.assertNotIn('审计通过', rendered)
         self.assertIn('服务器扫描 2026-12-08T14:00:00+00:00', rendered)
         self.assertIn('<a id="gla-scale"></a>', rendered)
         self.assertIn('仅供查看', rendered)

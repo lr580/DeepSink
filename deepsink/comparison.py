@@ -55,17 +55,6 @@ def admission(task, run, scope):
     return (mae, mape, rmse), None
 
 
-def audit_state(run):
-    """把审计记录归并为通过、未通过、缺失三态，供单元格来源与待补项共用。"""
-    meta = run.get('audit_meta')
-    passed = meta.get('passed') if isinstance(meta, dict) else None
-    if passed is True:
-        return 'passed'
-    if passed is False:
-        return 'failed'
-    return 'missing'
-
-
 def build_results(tasks, *, servers=(), horizon=-1):
     """返回 Results、逐行来源和跳过原因；MAPE 比例转百分数且不聚合多次运行。"""
     scope = metric_scope(horizon)
@@ -83,7 +72,7 @@ def build_results(tasks, *, servers=(), horizon=-1):
                 skipped.append(dict(identity, status=run.get('status'), **problem))
                 continue
             mae, mape, rmse = values
-            source = dict(identity, scope=scope, name=task.get('name'), model=task['model'], dataset=task['dataset'], seed=task.get('seed'), condition=task.get('condition'), run_tag=run.get('run_tag'), resumed_from=run.get('resumed_from'), status=run.get('status'), audit_meta=run.get('audit_meta'), audit_state=audit_state(run), result_path=run.get('result_path'), audit_path=run.get('audit_path'), config_path=run.get('config_path'), input_len=run.get('input_len'), output_len=run.get('output_len'), updated_at=run.get('updated_at'))
+            source = dict(identity, scope=scope, name=task.get('name'), model=task['model'], dataset=task['dataset'], seed=task.get('seed'), condition=task.get('condition'), run_tag=run.get('run_tag'), resumed_from=run.get('resumed_from'), status=run.get('status'), result_path=run.get('result_path'), audit_path=run.get('audit_path'), config_path=run.get('config_path'), input_len=run.get('input_len'), output_len=run.get('output_len'), updated_at=run.get('updated_at'))
             # SQLite 当前没有划分比例；未知窗口用 -1，绝不借用库的 12 步默认值。
             source['split'] = None
             signature = (source, mae, mape, rmse)
@@ -122,14 +111,12 @@ def plan_coverage(tasks, plans, *, servers=(), horizon=-1):
 
 
 def pending_items(sources, skipped):
-    """合并被排除的运行与已进入对比但缺审计、归属待核对的运行，逐项标注类别、运行状态和原因。"""
+    """合并被排除的运行与进入对比但输出归属待核对的运行；核验记录已停用，不再计入待补项。"""
     pending = [dict(item) for item in skipped]
     for source in sources:
-        identity = dict(task_id=source['task_id'], run_id=source['run_id'], server_id=source['server_id'], status=source.get('status'))
         if source.get('status') == 'output_ambiguous':
+            identity = dict(task_id=source['task_id'], run_id=source['run_id'], server_id=source['server_id'], status=source.get('status'))
             pending.append(dict(identity, category='output_ambiguous', reason='输出归属待核对，指标未经人工确认归属'))
-        elif source.get('audit_state') != 'passed':
-            pending.append(dict(identity, category='missing_audit', reason='核验记录为未通过' if source.get('audit_state') == 'failed' else '没有找到核验记录'))
     return pending
 
 
@@ -220,7 +207,7 @@ def custom_comparison(tasks, *, runs=(), base=None):
             values[scope] = None if problem else dict(zip(CUSTOM_METRICS, pair))
             if problem:
                 reasons[scope] = problem['reason']
-        rows.append(dict(run_id=run_id, task_id=task['task_id'], name=task.get('name'), model=task.get('model'), dataset=task.get('dataset'), condition=task.get('condition'), seed=task.get('seed'), server_id=run.get('server_id'), status=run.get('status'), audit_state=audit_state(run), input_len=run.get('input_len'), output_len=run.get('output_len'), run_tag=run.get('run_tag'), resumed_from=run.get('resumed_from'), result_path=run.get('result_path'), audit_path=run.get('audit_path'), config_path=run.get('config_path'), updated_at=run.get('updated_at'), values=values, reasons=reasons, baseline=run_id == base, paired=None, pair_reason=None, duplicate_seed=False, deltas={}))
+        rows.append(dict(run_id=run_id, task_id=task['task_id'], name=task.get('name'), model=task.get('model'), dataset=task.get('dataset'), condition=task.get('condition'), seed=task.get('seed'), server_id=run.get('server_id'), status=run.get('status'), input_len=run.get('input_len'), output_len=run.get('output_len'), run_tag=run.get('run_tag'), resumed_from=run.get('resumed_from'), result_path=run.get('result_path'), audit_path=run.get('audit_path'), config_path=run.get('config_path'), updated_at=run.get('updated_at'), values=values, reasons=reasons, baseline=run_id == base, paired=None, pair_reason=None, duplicate_seed=False, deltas={}))
     base_row = next(row for row in rows if row['baseline'])
     base_seed, base_values = base_row['seed'], base_row['values']
     paired_seeds = {row['seed']: 0 for row in rows if not row['baseline'] and type(row['seed']) is int and type(base_seed) is int and row['seed'] == base_seed}

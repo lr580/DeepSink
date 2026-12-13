@@ -152,22 +152,22 @@ class LibraryIntegrationTests(unittest.TestCase):
 
     def test_skipped_pending_and_sources_keep_category_status_and_fields(self):
         tasks = sample()
-        tasks[0]['runs'][0]['audit_meta'] = None
         tasks[1]['runs'][0]['status'] = 'output_ambiguous'
         tasks.append(dict(task_id='task-empty', name='等待采样', model='V3', dataset='SD', seed=42, status='defined', runs=[]))
         _, sources, skipped = build_results(tasks)
         self.assertEqual([(item['category'], item.get('status')) for item in skipped], [('no_runs', None)])
-        self.assertEqual([source['audit_state'] for source in sources], ['missing', 'passed'])
-        for key in ('seed', 'server_id', 'input_len', 'output_len', 'audit_meta', 'audit_state', 'status'):
+        for key in ('seed', 'server_id', 'input_len', 'output_len', 'status'):
             self.assertIn(key, sources[1])
+        # 核验记录已停用：来源不再携带审计结论，待补项也不再统计缺核验记录。
+        self.assertNotIn('audit_state', sources[1])
+        self.assertNotIn('audit_meta', sources[1])
         pending = pending_items(sources, skipped)
-        self.assertEqual([(item.get('run_id'), item['category'], item.get('status')) for item in pending], [(None, 'no_runs', None), ('run_one', 'missing_audit', 'completed'), ('run_two', 'output_ambiguous', 'output_ambiguous')])
-        self.assertIn('归属', pending[2]['reason'])
+        self.assertEqual([(item.get('run_id'), item['category'], item.get('status')) for item in pending], [(None, 'no_runs', None), ('run_two', 'output_ambiguous', 'output_ambiguous')])
+        self.assertIn('归属', pending[1]['reason'])
 
     def test_api_and_cli_share_runs_coverage_skips_and_pending(self):
         from deepsink.web.service import comparison_data
         tasks = sample()
-        tasks[1]['runs'][0]['audit_meta'] = None
         tasks[0]['runs'][0]['status'] = 'output_ambiguous'
         plans = [dict(plan_id='planA', title='尺度对照', task_ids=['task-one']), dict(plan_id='planB', title='可靠性对照', task_ids=['task-one', 'task-two'])]
         with mock.patch('deepsink.task_store.select_tasks', return_value=tasks), mock.patch('deepsink.plan_store.select_plans', return_value=plans):
@@ -181,7 +181,9 @@ class LibraryIntegrationTests(unittest.TestCase):
         self.assertEqual([(item['category'], item['reason']) for item in api['pending']], [(item['category'], item['reason']) for item in report['pending']])
         self.assertEqual(api['scope'], report['scope'])
         source = api['rows'][0]['sources']['SD'][0]
-        self.assertEqual((source['seed'], source['server_id'], source['input_len'], source['output_len'], source['status'], source['audit_state']), (42, 'old', 12, 12, 'output_ambiguous', 'passed'))
+        self.assertEqual((source['seed'], source['server_id'], source['input_len'], source['output_len'], source['status']), (42, 'old', 12, 12, 'output_ambiguous'))
+        self.assertNotIn('audit_state', source)
+        self.assertNotIn('audit_meta', source)
 
     def test_all_mode_merges_plans_and_matches_merged_export_cells(self):
         """总表接口与合并 Excel 在同一筛选下逐单元格一致，并保留共享运行的所属计划。"""

@@ -160,6 +160,12 @@ def _register_task_commands(commands) -> None:
     _add_db_argument(show_command)
     show_command.add_argument('record_ids', nargs='+', help='完整 task- 编号，可一次指定多个')
 
+    note_command = commands.add_parser('note', help='写入任务备注：人工核验结论或说明')
+    note_command.set_defaults(handler=_note)
+    _add_db_argument(note_command)
+    note_command.add_argument('task_id', help='完整 task- 编号')
+    note_command.add_argument('--text', default='', help='备注正文；省略或传空字符串表示清空')
+
     report_command = commands.add_parser('report', help='汇总任务、运行和已有指标的数量')
     report_command.set_defaults(handler=_report)
     _add_db_argument(report_command)
@@ -452,6 +458,13 @@ def _show_tasks(args) -> int:
         records = [rows.get(identity, {'task_id': identity, 'error': '任务不存在'}) for identity in args.record_ids]
     _dump(records)
     return int(any('error' in row for row in records))
+
+
+def _note(args) -> int:
+    """任务备注是 board 维护的人工文本，不涉及采样和运行状态。"""
+    from .task_store import save_note
+    _dump(save_note(args.db, args.task_id, args.text))
+    return 0
 
 
 def _report(args) -> int:

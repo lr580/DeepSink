@@ -21,7 +21,7 @@ test('真实队列组件能显示无手工位置的等待任务和采样时间',
     assert.match(html, /手工待调度/)
     const dual = {task_id:'dual',name:'双服可用任务',allowed_server_ids:['new','old'],gpu_ids:null,min_free_mib:16000,execution_ready:true,prepared_server_ids:['new','old']}
     const managed = await renderToString(createSSRApp(Queue,{active:[],waiting:[],queue:[dual],live:{},controller:{running:true},dispatches:[]}))
-    assert.match(managed, /本机 controller/)
+    assert.match(managed, /本机调度器/)
     assert.match(managed, /待分配服务器/)
     assert.match(managed, /停止新增派发/)
     assert.match(managed, /已准备：新服、旧服/)
@@ -48,13 +48,13 @@ test('真实队列组件能显示无手工位置的等待任务和采样时间',
     assert.ok(live.includes('#help?anchor='+encodeURIComponent('执行主线')))
     const progress={mode:'train',percent:37.4,completed:246,total:657,remaining:'1:01:43'}
     const cache=await renderActive([{...row,status:'cache_preparing',confirmed:true,pids:[41],cache_progress:progress}])
-    assert.match(cache,/246\/657/)
+    assert.match(cache,/246 \/ 657/)
     assert.match(cache,/训练集还剩 1 时 1 分/)
     assert.doesNotMatch(cache,/37\.4%/)
     assert.doesNotMatch(cache,/批/)
     const {default:TaskDetail}=await server.ssrLoadModule('/src/TaskDetail.vue')
     const detail=await renderToString(createSSRApp(TaskDetail,{task:{task_id:'cache',name:'检索侧消融',runs:[{run_id:'run-cache',server_id:'old',status:'training_started'}]},plans:[],servers:[],live:{old:{processes:[{training:true,task_id:'cache',run_id:'run-cache',phase:'cache_preparing',pid:41,gpus:[],cache_progress:progress}]}}}))
-    assert.match(detail,/246\/657/)
+    assert.match(detail,/246 \/ 657/)
     assert.match(detail,/本阶段剩余/)
     assert.match(detail,/1:01:43/)
   } finally {

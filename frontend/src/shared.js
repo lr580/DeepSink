@@ -40,7 +40,7 @@ export function planStart(plan, tasks = [], full = false) {
 }
 export const num = n => typeof n === 'number' ? n.toLocaleString('en-US',{maximumFractionDigits:4}) : '—'
 export const latest = t => t.runs.at(-1) || {}
-export const cacheProgressText = p => p ? p.completed + '/' + p.total : ''
+export const cacheProgressText = p => p ? p.completed + ' / ' + p.total : ''
 // 轮次列第二行：当前建库划分与剩余时间，按日志原有的 mm:ss / 时:分:秒 换算成「x 时 x 分」；缺剩余时间时留空。
 export const cacheStageText = p => {
   const modes = {train:'训练集',valid:'验证集',test:'测试集'}
@@ -113,6 +113,8 @@ export function activeTasks(board, live) {
       if (!proc.ambiguous && Number.isInteger(proc.epoch)) {
         row.epoch = proc.epoch
         row.epoch_budget = proc.epoch_budget ?? row.epoch_budget
+        row.epoch_seconds = proc.epoch_seconds ?? null
+        row.epoch_finished_at = proc.epoch_finished_at ?? null
         row.recorded_at = sample.sampled_at
       }
       row.ambiguous = proc.ambiguous || ''

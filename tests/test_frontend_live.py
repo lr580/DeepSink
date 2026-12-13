@@ -30,7 +30,18 @@ class LiveProbeTests(unittest.TestCase):
                 stream.write('\rRAG cache[valid]: 0%| | 0/219 [00:00<?, ?it/s]')
             self.assertEqual(live_probe.log_progress(root, 'logs/board_worker/token/cache.log', title)['cache_progress']['mode'], 'valid')
             (directory / 'train.log').write_text('Epoch 1 / 200\ntraining batch 100\n')
-            self.assertEqual(live_probe.log_progress(root, 'logs/board_worker/token/train.log', title), dict(phase='training_started', epoch=1, epoch_budget=200))
+            self.assertEqual(live_probe.log_progress(root, 'logs/board_worker/token/train.log', title), dict(phase='training_started', epoch=1, epoch_budget=200, epoch_seconds=None, epoch_finished_at=None))
+
+    def test_epoch_seconds_averages_the_last_three_logged_epochs(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            lines = [f'2026-12-11 05:5{index}:00,000 - easytorch-training - INFO - Epoch {index + 1} / 10\n' for index in range(5)]
+            lines.append('2026-12-11 05:54:30,000 - easytorch-training - INFO - Result <train>: [MAE: 1.0]\n')
+            (root / 'train.log').write_text(''.join(lines))
+            progress = live_probe.log_progress(root, 'train.log', 'train.py')
+            self.assertEqual((progress['epoch'], progress['epoch_budget']), (5, 10))
+            self.assertEqual(progress['epoch_seconds'], 60.0)
+            self.assertEqual(progress['epoch_finished_at'], '2026-12-11 05:54:30')
 
     def test_titled_processes_collapse_children_and_keep_other_gpu_users(self):
         with tempfile.TemporaryDirectory() as folder:

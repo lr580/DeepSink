@@ -105,7 +105,7 @@ def _write_xlsx(output: Path, tables: dict, definitions) -> None:
 
 
 TASK_HEADERS = {
-    'tasks': ('task_id', 'name', 'dataset', 'model', 'seed', 'condition', 'status', 'updated_at',
+    'tasks': ('task_id', 'name', 'dataset', 'model', 'seed', 'condition', 'note', 'status', 'updated_at',
               'server_id', 'source_path', 'entry_key', 'config_path', 'queue_order'),
     'runs': ('task_id', 'run_id', 'resumed_from', 'server_id', 'run_tag', 'status', 'source_phase', 'epoch', 'started_at', 'updated_at',
              'source_path', 'entry_key', 'output_dir', 'log_path', 'config_path', 'result_path', 'audit_path',

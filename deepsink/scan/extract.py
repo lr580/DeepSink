@@ -91,7 +91,7 @@ def candidates(entry, outputs):
 
 
 def audit_metadata(audit):
-    """仅保留能解释结果的审计标量，详细日志和校验清单留在执行机。"""
+    """仅保留能解释结果的审计标量，详细日志和校验清单留在执行机；核验机制停用，这些标量只随运行记录保存（预留）。"""
     fields = ('passed', 'epochs', 'train_epochs', 'val_epochs', 'train_epoch_count',
               'val_epoch_count', 'test_calls', 'validation_calls', 'test_count', 'final_test_count',
               'finished_at', 'resumed', 'resume_epoch', 'cache_unchanged', 'source_and_dataset_unchanged',

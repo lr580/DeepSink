@@ -164,10 +164,8 @@ def render_plans(db, *, output='docs/RESEARCH_BOARD.md', sampled_at=None, connec
             for run in task['runs']:
                 server = servers.get(run['server_id'], {})
                 metrics = (run.get('metrics') or {}).get('overall') or {}
-                audit = (run.get('audit_meta') or {}).get('passed')
-                audit_label = '通过' if audit is True else '未通过' if audit is False else '缺少审计'
                 mae = f'{metrics["MAE"]:.6f}' if isinstance(metrics.get('MAE'), (int, float)) else '无'
-                lines.append(f'  - 运行 {run["run_id"]}，{run["server_id"]}，{run["status"]}，轮次 {run["epoch"] if run["epoch"] is not None else "未知"}/{run["epoch_budget"] if run["epoch_budget"] is not None else "未知"}，MAE {mae}，审计{audit_label}，运行记录更新 {run["updated_at"]}（UTC），服务器扫描 {server.get("last_scan_finished_at") or "无"}（UTC）。')
+                lines.append(f'  - 运行 {run["run_id"]}，{run["server_id"]}，{run["status"]}，轮次 {run["epoch"] if run["epoch"] is not None else "未知"}/{run["epoch_budget"] if run["epoch_budget"] is not None else "未知"}，MAE {mae}，运行记录更新 {run["updated_at"]}（UTC），服务器扫描 {server.get("last_scan_finished_at") or "无"}（UTC）。')
                 for field, label in (('log_path', '日志'), ('result_path', '指标'), ('audit_path', '审计')):
                     if run.get(field):
                         lines.append(f'    - {label}：{run[field]}（执行机原件）')

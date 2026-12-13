@@ -141,6 +141,23 @@ assert not any(name == 'deepsink.scan' or name.startswith('deepsink.scan.') for 
         result = subprocess.run([sys.executable, '-X', 'utf8', '-B', '-c', code, str(self.db), task['task_id'], str(self.root / 'isolated-export'), str(self.root / 'isolated-comparison')], cwd=Path(__file__).resolve().parents[1], capture_output=True, text=True, encoding='utf-8', timeout=30)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
+    def test_task_note_is_added_by_migration_and_written_by_cli(self):
+        self.manifest([self.job])
+        self.ingest(self.at(10))
+        before, = select_tasks(self.db)
+        with connect(self.db, True) as con:
+            con.execute('ALTER TABLE tasks DROP COLUMN note')
+        with connect(self.db, True):
+            # 写入连接按现有加列机制补回备注列，历史任务保持空备注。
+            pass
+        self.assertIsNone(select_tasks(self.db)[0]['note'])
+        self.assertEqual(main(['note', before['task_id'], '--text', '人工核验：指标与日志一致', '--db', str(self.db)]), 0)
+        after, = select_tasks(self.db)
+        self.assertEqual(after['note'], '人工核验：指标与日志一致')
+        self.assertEqual(after['updated_at'], before['updated_at'])
+        self.assertEqual(main(['note', before['task_id'], '--db', str(self.db)]), 0)
+        self.assertIsNone(select_tasks(self.db)[0]['note'])
+
     def test_legacy_attachment_recovery_and_schema_upgrade_roll_back_together(self):
         self.manifest([self.job])
         first = self.at(10)

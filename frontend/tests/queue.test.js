@@ -47,7 +47,7 @@ test('建库进度显示当前划分，并在训练开始后清除', () => {
   const progress = {mode:'train',percent:37.4,completed:246,total:657,remaining:'1:01:43'}
   const process = {task_id:'cache',run_id:'run-cache',pid:41,training:true,phase:'cache_preparing',gpus:[],cache_progress:progress}
   const live = {old:{sampled_at:'2026-12-12T01:00:00Z',processes:[process]}}
-  assert.equal(cacheProgressText(activeTasks(snapshot,live)[0].cache_progress),'246/657')
+  assert.equal(cacheProgressText(activeTasks(snapshot,live)[0].cache_progress),'246 / 657')
   process.phase = 'training_started'
   assert.equal(activeTasks(snapshot,live)[0].cache_progress,null)
 })

@@ -30,7 +30,7 @@ SCHEMA = (
     'CREATE TABLE servers(server_id TEXT PRIMARY KEY, repo_root TEXT NOT NULL, last_scan_finished_at TEXT)',
     '''CREATE TABLE tasks(task_id TEXT PRIMARY KEY, origin_id TEXT NOT NULL UNIQUE, server_id TEXT NOT NULL REFERENCES servers,
        source_path TEXT NOT NULL, entry_key TEXT, name TEXT NOT NULL, dataset TEXT, model TEXT,
-       seed INTEGER, condition TEXT, config_path TEXT, updated_at TEXT NOT NULL,
+       seed INTEGER, condition TEXT, note TEXT, config_path TEXT, updated_at TEXT NOT NULL,
        queue_order INTEGER, min_free_mib INTEGER, allowed_server_ids TEXT, gpu_ids TEXT,
        definition_digest TEXT, config_sha256 TEXT)''',
     '''CREATE TABLE runs(run_id TEXT PRIMARY KEY, origin_id TEXT NOT NULL UNIQUE, task_id TEXT NOT NULL REFERENCES tasks,
@@ -87,6 +87,9 @@ def connect(db, write=False):
                 con.execute('ALTER TABLE plans ADD COLUMN include_in_comparison INTEGER NOT NULL DEFAULT 1 CHECK(include_in_comparison IN (0,1))')
             if not any(row['name'] == 'gpu_ids' for row in con.execute('PRAGMA table_info(tasks)')):
                 con.execute('ALTER TABLE tasks ADD COLUMN gpu_ids TEXT')
+            if not any(row['name'] == 'note' for row in con.execute('PRAGMA table_info(tasks)')):
+                # 只加列；历史任务保持空备注，等人工补充。
+                con.execute('ALTER TABLE tasks ADD COLUMN note TEXT')
             if not any(row['name'] == 'started_at' for row in con.execute('PRAGMA table_info(runs)')):
                 # 只加列，不重建表；历史运行保持缺失，等重扫状态文件再补。
                 con.execute('ALTER TABLE runs ADD COLUMN started_at TEXT')
@@ -197,6 +200,13 @@ def update_row(con, table, identity, fields):
     cursor = con.execute(f'UPDATE {table} SET {assignments} WHERE {key}=?', (*fields.values(), identity))
     if not cursor.rowcount:
         raise ValueError('记录不存在：' + str(identity))
+
+
+def save_note(db, task_id, note):
+    """写入或清空任务备注；只改这一列，不改动任务与运行的采样时间。"""
+    with connect(db, write=True) as con:
+        update_row(con, 'tasks', task_id, {'note': note or None})
+    return {'task_id': task_id, 'note': note or None}
 
 
 def select_tasks(db, servers=(), datasets=(), seeds=(), models=(), identities=(), *, root=REPO, connection=None):

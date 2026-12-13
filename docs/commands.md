@@ -95,7 +95,7 @@ deepsink plan edit scale --no-include-in-comparison
 deepsink plan edit scale --status closed
 ```
 
-- 正文写研究目的、下一步和结论，资料用 Markdown 链接。`--file` 读取指定文件，首次原文和来源固定。相对链接按首次来源所在目录解析，缺少来源时按研究工作区根目录解析。JSON 中的 `link_base` 可用于核对。
+- 正文写研究目的、下一步和结论，资料用 Markdown 链接。`--file` 读取指定文件，初版和来源固定。相对链接按首次来源所在目录解析，缺少来源时按研究工作区根目录解析。JSON 中的 `link_base` 可用于核对。
 - `--started-at` 填实际开始日期或带时区的 ISO 时间，日期可用 `YYYY-MM-DD`，不确定时留空。创建和编辑都可指定，编辑时用 `--clear-started-at` 清空。
 - 计划状态由人维护。进行中用 `active`，证据和配对结论齐全后改为 `closed`。参与准确率对比的开关独立于状态，默认开启，可用 `--include-in-comparison` 恢复。
 
@@ -106,13 +106,15 @@ deepsink report
 deepsink list --server old --dataset SD --seed 42
 deepsink list --model STMetaRAFTFusionReliabilityV3 --json
 deepsink show T1
+deepsink note T1 --text '人工核验：指标与日志一致'
 ```
 
 - `report` 汇总任务、运行和指标数量。`list` 每项任务一行，同一筛选项多次指定取并集，不同筛选项取交集。加 `--json` 可查看运行历史。
+- `note` 写入任务备注，只改备注列，不动采样时间；省略 `--text` 或传空字符串即清空。备注展示在任务详情，计划正文可以引用。
 - `show` 接受一个或多个任务编号。先按 `run_id` 选中目标运行，再看它的 `server_id` 和路径。把相对路径接到该执行机的 `repo_root` 后即可定位原件。
   - 任务的 `source_path`、`entry_key` 和 `config_path` 指向定义。运行的同名字段指向本次启动来源和配置。来源可以是清单或历史输出目录。
-  - 运行的 `log_path`、`output_dir`、`result_path`、`audit_path` 分别定位日志、权重所在目录、指标和审计。`epoch` 来自状态文件，`epoch_budget` 是计划轮数，`input_len`、`output_len` 是实际窗口长度。
-  - `metrics` 包含 overall 和各预测步指标，MAPE 存比例。`audit_meta` 保存已取得的审计结论、测试次数、环境和完成时间。缺失字段表示尚未采到。
+  - 运行的 `log_path`、`output_dir`、`result_path`、`audit_path` 分别定位日志、权重所在目录、指标和审计原件。`epoch` 来自状态文件，`epoch_budget` 是计划轮数，`input_len`、`output_len` 是实际窗口长度。
+  - `metrics` 包含 overall 和各预测步指标，MAPE 存比例。`audit_meta` 保留已取得的审计结论、测试次数、环境和完成时间；核验机制停用，该字段不参与判定或展示。缺失字段表示尚未采到。
 - `condition` 是人工可编辑的实验条件。首次导入或缺值时从清单补充，重扫保留已有非空值。条件编号的含义写在计划中。[BasicTS 条件整理记录](../../docs/experiments/evidence/board/condition_cleanup_20261210/README.md)
 
 ### 状态和时间
@@ -158,7 +160,7 @@ deepsink export --output .local/exports/tasks.xlsx
 ```
 
 - 指定一个新路径。`.xlsx` 生成一个工作簿，`.csv` 生成一个目录，目录内每张表一个文件。CSV 只用标准库，Excel 明细需要 `python -m pip install -e ".[excel]"`。
-- 五张表分别存放任务（`tasks`）、运行（`runs`）、按预测步展开的指标（`metrics`）、计划原文与当前正文（`plans`）、计划任务关联（`plan_tasks`）。指标通过 `run_id` 关联运行。筛选任务时同步限定计划与关联范围。
+- 五张表分别存放任务（`tasks`）、运行（`runs`）、按预测步展开的指标（`metrics`）、计划初版与当前正文（`plans`）、计划任务关联（`plan_tasks`）。指标通过 `run_id` 关联运行。筛选任务时同步限定计划与关联范围。
 
 ## 实验结果对比与导出
 

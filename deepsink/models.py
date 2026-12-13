@@ -205,7 +205,7 @@ class RunRef:
     metrics: Optional[dict] = None
     """ 按原指标范围保存的数值，包括 overall 和各预测步；None 表示尚无可归属的结果。 """
     audit_meta: Optional[dict] = None
-    """ 原审计中可用的结论、评估计数、环境及完成时间等标量。 """
+    """ 预留：原审计中可用的结论、评估计数、环境及完成时间等标量；核验机制停用，只随运行记录保存，不参与判定或展示。 """
     epoch_budget: Optional[int] = None
     """ 实际配置或任务清单声明的训练总轮次，未知时为空。 """
     input_len: Optional[int] = None
@@ -263,6 +263,8 @@ class Task:
     """ 独立重复实验的随机种子，未知时为空。 """
     condition: Optional[str] = None
     """ board 维护的简短实验条件，可直接整理；首次导入或缺值时从清单补充，已有值不被重扫覆盖，None 表示未记录。 """
+    note: Optional[str] = None
+    """ board 维护的任务备注，用于人工核验结论或说明；None 表示未登记，写入后展示在任务详情，计划正文可以引用。 """
     config_path: Optional[str] = None
     """ 任务定义所在服务器上的计划配置相对路径，实际配置见对应运行。 """
     definition_digest: Optional[str] = None

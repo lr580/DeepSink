@@ -24,6 +24,33 @@ export function runStart(s) {
   if (!/(?:Z|[+-]\d{2}:?\d{2})$/.test(s)) return s + '（时区未知）'
   return new Date(s).toLocaleString('zh-CN', {hour12:false,timeZone:'Asia/Shanghai'})
 }
+// 表格时间列统一 mm/dd hh:mm:ss：带时区的时间换算成北京时间，缺时区标记的按原值截断（悬停里另行标注），避免把 UTC 当本地时间。
+const clockFormat = new Intl.DateTimeFormat('en-CA', {timeZone:'Asia/Shanghai',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',second:'2-digit',hourCycle:'h23'})
+export function clockTime(s) {
+  if (!s) return ''
+  const text = String(s), parsed = /^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2})(?::(\d{2}))?/.exec(text)
+  if (!parsed) return ''
+  if (!/(?:Z|[+-]\d{2}:?\d{2})$/.test(text)) return parsed[2] + '/' + parsed[3] + ' ' + parsed[4] + ':' + parsed[5] + ':' + (parsed[6] || '00')
+  const date = new Date(text)
+  if (Number.isNaN(date.getTime())) return ''
+  const parts = Object.fromEntries(clockFormat.formatToParts(date).map(part => [part.type,part.value]))
+  return parts.month + '/' + parts.day + ' ' + parts.hour + ':' + parts.minute + ':' + parts.second
+}
+// 排序与耗时都按时间戳比较；无法解析时返回 null，让该行沉底。
+export const timeValue = s => { const stamp = Date.parse(s || ''); return Number.isFinite(stamp) ? stamp : null }
+// 结束时间只取运行自身最后一次变化时间，且仅限已经停下的状态；排队、训练中的运行没有结束时间，不拿采样时间补。
+const stoppedStatuses = ['completed','failed','paused','metrics_available','audit_passed','blocked_cache','blocked_stage']
+export const runEnd = run => stoppedStatuses.includes(run?.status) ? run.updated_at || '' : ''
+// 耗时按开始到结束的差值展示：超过一天写「x 天 x 时」，不足一天写「x 时 x 分」，更短时保留分秒；任一端缺失就不写。
+export function durationText(start, end) {
+  const from = timeValue(start), to = timeValue(end)
+  if (from == null || to == null || to < from) return ''
+  const total = Math.round((to - from) / 1000), days = Math.floor(total / 86400), hours = Math.floor(total % 86400 / 3600), minutes = Math.floor(total % 3600 / 60)
+  if (days) return days + ' 天 ' + hours + ' 时'
+  if (hours) return hours + ' 时 ' + minutes + ' 分'
+  if (minutes) return minutes + ' 分 ' + total % 60 + ' 秒'
+  return total % 60 + ' 秒'
+}
 // 开始日期优先采用人工核实记录；缺失时区分排队任务、已有执行记录和历史记录。
 export function planStart(plan, tasks = [], full = false) {
   if (plan.started_at) return {text:full ? plan.started_at : plan.started_at.slice(0,10),hint:'计划实际开始时间 '+plan.started_at}

@@ -44,7 +44,7 @@ const missing=computed(()=>state.value.data?.missing||[])
 <div class="curves-head"><h3><LineChart/>训练曲线</h3><span class="curves-note" v-if="state.data?.source==='tensorboard'">{{host}} · 第 1–{{lastStep}} 轮 · 采样于 {{dateTime(state.data.sampled_at)}}{{state.data.cached?' · 缓存':''}}</span><button :disabled="state.phase==='loading'" @click="load" v-tip="'按该运行的执行目录读取 tensorboard 标量；只读一次，不写入任务库'"><RefreshCw :class="{spin:state.phase==='loading'}"/>{{state.phase==='idle'?'加载曲线（从'+host+'读取）':'重新读取'}}</button></div>
 <p class="curves-loading" v-if="state.phase==='loading'">正在从{{host}}读取 tensorboard，通常需要 1–2 秒…</p>
 <div class="curves-fail fail" v-else-if="state.phase==='error'"><div><b>曲线读取失败</b><small>{{state.error}}</small></div><button @click="load">重试</button></div>
-<p class="curves-empty empty-inline" v-else-if="state.phase==='done'">该运行无逐轮记录：{{state.data?.reason||'没有可读取的曲线数据'}}。最终指标仍可在上方查看。</p>
+<p class="curves-empty empty-inline" v-else-if="state.data&&!state.data.series">该运行无逐轮记录：{{state.data?.reason||'没有可读取的曲线数据'}}。最终指标仍可在上方查看。</p>
 <template v-else-if="state.data?.series">
 <div class="curves-tags"><button v-for="t in order" :key="t" class="pill" :class="{on:chosen.includes(t),off:!state.data.series[t]}" :disabled="!state.data.series[t]" @click="toggle(t)" v-tip="'切换'+label[t]+'曲线'"><i :style="{background:colors[t]}"></i>{{label[t]}}</button><span class="curves-latest"><b v-for="s in plot?plot.series:[]" :key="s.tag" :style="{color:s.color}">{{s.name}} {{fmt(s.last)}}</b></span></div>
 <svg class="curves-chart" v-if="plot" :viewBox="'0 0 '+W+' '+H" role="img" :aria-label="'训练曲线，共 '+lastStep+' 轮'">

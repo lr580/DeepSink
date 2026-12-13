@@ -2,7 +2,7 @@
 import {computed,nextTick,onMounted,onUnmounted,reactive,ref,watch} from 'vue'
 import {ArrowDownUp,ChevronDown,Search} from 'lucide-vue-next'
 import {api,hosts,matches,num,statusName} from './shared'
-import {resizeColumn} from './columnResize'
+import {useColumnResize} from './useColumnResize'
 import {tip} from './tip'
 import Tag from './Tag.vue'
 import ComparisonRules from './ComparisonRules.vue'
@@ -190,34 +190,16 @@ async function download(format){
 }
 // 全屏查看的可用性按表格实际溢出判定：只有放不下时才给入口，避免窄表也出现无意义的按钮。
 const wrapEl=ref(null),overflow=ref(false)
-// 列宽拖拽：默认仍由内容决定列宽；第一次拖动时把当时的渲染宽度锁成固定布局，此后只改被拖的那一列。锁定后表头与数值单元格共用同一份列宽，右对齐边线随拖动一起移动。
-const colWidths=ref(null),resizing=ref(-1)
-const colStyle=computed(()=>colWidths.value?{width:colWidths.value.reduce((sum,width)=>sum+width,0)+'px',tableLayout:'fixed'}:null)
+// 列宽拖拽：默认仍由内容决定列宽；第一次拖动时把当时的渲染宽度锁成固定布局，此后只改被拖的那一列，锁定后表头与数值单元格共用同一份列宽。
+const {colWidths,style:colStyle,startResize}=useColumnResize({columns:()=>mode.value==='custom'?customColumns.value.length+7:labels.value.length+result.value.columns.length,sources:()=>[mode.value]})
 let resizeObserver=null
 function measureOverflow(){const el=wrapEl.value;overflow.value=!!el&&el.scrollWidth>el.clientWidth+2}
 onMounted(()=>{resizeObserver=new ResizeObserver(measureOverflow);if(wrapEl.value)resizeObserver.observe(wrapEl.value);measureOverflow()})
-onUnmounted(()=>{resizeObserver?.disconnect();document.body.classList.remove('view-full');document.body.classList.remove('col-resizing')})
+onUnmounted(()=>{resizeObserver?.disconnect();document.body.classList.remove('view-full')})
 watch(wrapEl,el=>{if(!resizeObserver)return;resizeObserver.disconnect();if(el)resizeObserver.observe(el);nextTick(measureOverflow)})
 watch([rows,custom,()=>f.dataset,()=>f.horizon,colWidths],()=>nextTick(measureOverflow))
 watch(full,value=>{document.body.classList.toggle('view-full',value);nextTick(measureOverflow)},{immediate:true})
-function startResize(event){
-  if(event.button!==0||resizing.value>=0)return
-  const grip=event.target.closest?.('.col-grip'),cell=grip?.closest('th'),table=cell?.closest('table')
-  if(!table?.rows.length)return
-  event.preventDefault()
-  const widths=[...table.rows[0].cells].map(th=>Math.round(th.getBoundingClientRect().width))
-  const index=cell.cellIndex,start=widths[index],origin=event.clientX
-  colWidths.value=widths
-  resizing.value=index
-  document.body.classList.add('col-resizing')
-  const move=moveEvent=>{colWidths.value=resizeColumn(widths,index,start+moveEvent.clientX-origin)}
-  const stop=()=>{window.removeEventListener('pointermove',move);window.removeEventListener('pointerup',stop);window.removeEventListener('pointercancel',stop);document.body.classList.remove('col-resizing');resizing.value=-1}
-  window.addEventListener('pointermove',move)
-  window.addEventListener('pointerup',stop)
-  window.addEventListener('pointercancel',stop)
-}
-// 查看方式或列数变化时回到按内容自适应；搜索只筛行，不影响已锁定的列宽。全屏与普通视图共用同一份宽度。
-watch([mode,()=>labels.value.length,()=>result.value.columns.length,()=>customColumns.value.length],()=>{if(resizing.value<0)colWidths.value=null})
+// 查看方式或列数变化时由 useColumnResize 回到按内容自适应；搜索只筛行，不影响已锁定的列宽。全屏与普通视图共用同一份宽度。
 // 默认布局说明收进表头悬停，正文不再单独占一行；计划正文声明的 comparison 规则仍由表格下方的规则块展示。
 const layoutTip=computed(()=>{const rules=plan.value?.comparison_rules;return rules&&(rules.factors?.length||rules.seeds?.length)?'对比口径来自计划正文声明的 comparison 规则，与导出命令使用同一套解析结果':'未声明 comparison 规则：对比表按默认布局（模型 + 条件）并排各数据集，同方案多 seed 逐条展开'})
 </script>
@@ -257,11 +239,7 @@ const layoutTip=computed(()=>{const rules=plan.value?.comparison_rules;return ru
 /* 同列比较标注：最优加粗、次优加下划线（不加斜体），表头不参与比较；加粗不改变右对齐，右缘仍与表头齐平。 */
 .comparison td.best{font-weight:700}
 .comparison td.second{text-decoration:underline}
-/* 列宽拖拽：每个表头右缘留一条透明窄条，像素级贴在列边界上，悬停时变成横向拖拽光标；拖动期间整页保持该光标并禁止选中文字。 */
-.comparison th{position:relative}
-.col-grip{position:absolute;top:0;right:0;z-index:2;width:9px;height:100%;cursor:col-resize;touch-action:none}
-.col-grip:hover{background:#b9d8cd}
-:global(body.col-resizing),:global(body.col-resizing *){cursor:col-resize;user-select:none}
+/* 列宽拖拽的公共样式（表头右缘拖拽条、拖动期间的整页光标）随各表共用，见 style.css。 */
 /* 模式切换是无缝连体的分段控件：共用外框、按钮之间不留缝，只有当前项高亮，并与下方搜索筛选行留出竖直间距。 */
 .seg.inline.mode-seg{display:inline-flex;gap:0;border:1px solid #cfd9dc;border-radius:7.5px;overflow:hidden;background:#fff;margin:0 0 24px}
 .mode-seg button{border:0;border-right:1px solid #dfe6e7;border-radius:0;background:#fff;color:#41545c;padding:10px 18px;font-size:18px}

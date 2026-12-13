@@ -12,7 +12,7 @@ from hashlib import sha256
 from pathlib import Path
 
 from . import config
-from .baselines import baseline_selection, extend_results
+from .baselines import baseline_selection, extend_results, ordered_datasets
 
 
 DEFAULT_EXPORTS = config.EXPORTS_DIR
@@ -563,7 +563,7 @@ def export_results(db, output=None, fmt='csv', *, root=None, servers=(), dataset
             if selected:
                 report['plans'] = [dict(plan_id=group['plan_id'], title=group['title'], sheet_name=group['sheet_name'], coverage=group['coverage'], rows=group['rows'], skipped=group['skipped']) for group in groups]
             (staging / 'sources.json').write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding='utf-8')
-        dataset_names = list(dict.fromkeys(row['dataset'] for row in sources))
+        dataset_names = ordered_datasets(row['dataset'] for row in sources)
         if fmt == 'xlsx':
             *_, to_excel = _library()
             try:

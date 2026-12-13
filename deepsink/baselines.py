@@ -9,11 +9,23 @@ import json
 BASELINE_SETS = {'largest': 'LargeST', 'pems': 'PEMS0x'}
 """ 页面可选的基准集：键为接口参数，值为 llm_tfp 中的预设名。 """
 
+DATASET_ORDER = ('SD', 'GBA', 'GLA', 'CA', 'PEMS03', 'PEMS04', 'PEMS07', 'PEMS08')
+""" 数据集列顺序：沿用两个预设 datasets 的原始顺序，四地在前后接 PEMS；未登记的数据集保持原有相对顺序排在末尾。 """
+
 MAPE_UNIT = 'percent'
 """ 基准指标的单位约定；与看板运行指标换算成百分数后的展示口径一致。 """
 
-BASELINE_CONDITION = '基准（文献）'
-""" 基准行在对比表里的条件文案，用于和自有运行区分成组。 """
+
+def ordered_datasets(names):
+    """按预设顺序重排数据集列，未登记的数据集保持原有相对顺序排在末尾。"""
+    seen = list(dict.fromkeys(names))
+    rank = {name: index for index, name in enumerate(DATASET_ORDER)}
+    return sorted([name for name in seen if name in rank], key=lambda name: rank[name]) + [name for name in seen if name not in rank]
+
+
+def _condition(row):
+    """基准行的条件文案：年份与刊物直接相连再加「基准模型」，并用已有部分兜底。"""
+    return ''.join(str(row.get(key)) for key in ('year', 'venue') if row.get(key)) + '基准模型'
 
 
 def _library():
@@ -118,7 +130,7 @@ def baseline_selection(key, models=()):
     for row in rows:
         if row['model'] not in selected:
             continue
-        source = dict(origin='baseline', baseline_set=key, baseline_key=config.key, baseline_filter=filter_text, model=row['model'], dataset=row['dataset'], venue=row['venue'], year=row['year'], ccf=row['ccf'], cite=row['cite'], paper=row['source'], note=row['note'], run_id=None, task_id=None, server_id=None, seed=None, condition=BASELINE_CONDITION, status=None, audit_state=None, input_len=in_len if type(in_len) is int else -1, output_len=out_len if type(out_len) is int else -1, result_path=None, audit_path=None, config_path=None, updated_at=None)
+        source = dict(origin='baseline', baseline_set=key, baseline_key=config.key, baseline_filter=filter_text, model=row['model'], dataset=row['dataset'], venue=row['venue'], year=row['year'], ccf=row['ccf'], cite=row['cite'], paper=row['source'], note=row['note'], run_id=None, task_id=None, server_id=None, seed=None, condition=_condition(row), status=None, audit_state=None, input_len=in_len if type(in_len) is int else -1, output_len=out_len if type(out_len) is int else -1, result_path=None, audit_path=None, config_path=None, updated_at=None)
         records.append(library['result'](model=row['model'], dataset=row['dataset'], evaluateResult=library['evaluate'](row['mae'], row['mape'], row['rmse']), split=split, inLen=source['input_len'], outLen=source['output_len'], horizon=-1, tags='baseline,' + config.key, source=json.dumps(source, ensure_ascii=False, sort_keys=True)))
         sources.append(source)
     return meta, records, sources

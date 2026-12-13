@@ -6,6 +6,8 @@ import re
 from collections import Counter, defaultdict
 from statistics import mean, stdev
 
+from .baselines import ordered_datasets
+
 
 def plan_rules(plan):
     """读取计划正文的 comparison 规则；普通计划用默认布局，错误带代码块起始行与 JSON 行列位置。"""
@@ -147,7 +149,7 @@ def comparison_view(results, rows, factors, seeds, *, single_sheet=False):
     if row_labels['run_id'].isna().all():
         row_labels.drop(columns='run_id', inplace=True)
     row_labels.sort_values(list(row_labels.columns), kind='stable', na_position='last', inplace=True)
-    datasets = list(dict.fromkeys(row['dataset'] for row in rows))
+    datasets = ordered_datasets(row['dataset'] for row in rows)
     stats = (*metrics, *(metric + ' SD' for metric in metrics), 'n') if seeds else metrics
     columns = pd.MultiIndex.from_product([datasets, stats], names=['dataset', 'metric'])
     view = pd.DataFrame(records).reindex(index=row_labels.index, columns=columns)

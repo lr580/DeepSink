@@ -52,6 +52,12 @@ class BaselineSetTests(unittest.TestCase):
             baseline_data('unknown')
         self.assertEqual(sorted(BASELINE_SETS), ['largest', 'pems'])
 
+    def test_dataset_order_follows_the_preset_lists(self):
+        from llm_tfp import COMPARISON_CONFIGS
+        from deepsink.baselines import DATASET_ORDER, ordered_datasets
+        self.assertEqual(list(COMPARISON_CONFIGS['LargeST'].datasets) + list(COMPARISON_CONFIGS['PEMS0x'].datasets), list(DATASET_ORDER))
+        self.assertEqual(ordered_datasets(['CA', 'PEMS07', 'SD', 'OTHER', 'GLA', 'GBA']), ['SD', 'GBA', 'GLA', 'CA', 'PEMS07', 'OTHER'])
+
 
 @unittest.skipUnless(HAS_LIBRARY, '当前环境未安装可选 llm_tfp 库')
 class BaselineSelectionTests(unittest.TestCase):
@@ -60,7 +66,8 @@ class BaselineSelectionTests(unittest.TestCase):
         self.assertEqual(meta['title'], 'LargeST 公开基线')
         self.assertEqual(len(records), len(sources))
         self.assertTrue(all(source['origin'] == 'baseline' for source in sources))
-        self.assertTrue(all(source['condition'] == '基准（文献）' for source in sources))
+        self.assertTrue(all(source['condition'].endswith('基准模型') for source in sources))
+        self.assertEqual(sources[0]['condition'], '2019IJCAI基准模型')
         self.assertTrue(all(source['run_id'] is None and source['server_id'] is None for source in sources))
         first = next(iter(records))
         self.assertTrue(first.tags.startswith('baseline,LargeST'))
@@ -96,7 +103,7 @@ class ComparisonMergeTests(unittest.TestCase):
             patch.start()
             self.addCleanup(patch.stop)
 
-    def test_baseline_rows_group_separately_without_touching_coverage_or_pending(self):
+    def test_baseline_rows_keep_their_origin_without_touching_coverage_or_pending(self):
         from deepsink.web.service import comparison_data
         plain = comparison_data('unused.db', {'plan': ['A']})
         merged = comparison_data('unused.db', {'plan': ['A'], 'baseline': ['largest'], 'baseline_models': ['GWNet,STID']})
@@ -109,6 +116,11 @@ class ComparisonMergeTests(unittest.TestCase):
         values = dict(zip(map(tuple, merged['columns']), merged['rows'][-1]['values']))
         self.assertEqual(values[('GLA', 'MAE')], 20.0)
         self.assertIsNone(values[('SD', 'MAE')])
+
+    def test_dataset_columns_follow_preset_order(self):
+        from deepsink.web.service import comparison_data
+        result = comparison_data('unused.db', {'plan': ['A'], 'baseline': ['largest'], 'baseline_models': ['GWNet']})
+        self.assertEqual(list(dict.fromkeys(column[0] for column in result['columns'])), ['SD', 'GBA', 'GLA', 'CA'])
 
     def test_pems_only_appears_on_its_own_dataset_columns(self):
         from deepsink.web.service import comparison_data
@@ -169,6 +181,6 @@ class BaselineExportTests(unittest.TestCase):
                 sheet = workbook.active
                 rows = list(sheet.iter_rows(values_only=True))
                 self.assertIn('GWNet', [row[0] for row in rows])
-                self.assertIn('基准（文献）', [row[1] for row in rows])
+                self.assertIn('2019IJCAI基准模型', [row[1] for row in rows])
                 comments = [cell.comment.text for row in sheet.iter_rows() for cell in row if cell.comment]
                 self.assertTrue(any(text.startswith('基准（文献）') for text in comments))

@@ -12,7 +12,7 @@ const label={'val/MAE':'验证 MAE','val/RMSE':'验证 RMSE','train/loss':'训�
 const chosen=ref(['val/MAE','train/loss'])
 const state=ref({phase:'idle',data:null,error:''})
 const host=computed(()=>hosts[props.run?.server_id]||props.run?.server_id||'服务器')
-async function load(){state.value={phase:'loading',data:null,error:''};try{const data=await api('run-curves?run_id='+encodeURIComponent(props.run.run_id));state.value={phase:'done',data,error:''}}catch(e){state.value={phase:'error',data:null,error:e.message}}}
+async function load(){state.value={phase:'loading',data:null,error:''};try{const data=await api('run-curves?run_id='+encodeURIComponent(props.run.run_id));state.value={phase:'done',data,error:''}}catch(e){state.value={phase:'error',data:null,error:/接口不存在/.test(e.message)?'看板后端仍是旧版本，执行 python scripts/restart_web.py 后重试（'+e.message+'）':e.message}}}
 function toggle(tag){if(chosen.value.includes(tag)){if(chosen.value.length>1)chosen.value=chosen.value.filter(t=>t!==tag)}else chosen.value=[...chosen.value,tag]}
 const W=760,H=300,L=68,R=18,T=18,B=36
 const plot=computed(()=>{

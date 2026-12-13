@@ -45,6 +45,8 @@ npm --prefix frontend run build
    deepsink web
    ```
 
+   改了后端代码或重建前端后，运行 `python scripts/restart_web.py` 换掉旧进程；脚本会核对新接口不再是 404，并打印启动横幅里的代码版本。[重启说明](docs/commands.md#开发与测试)
+
 4. 要查看远端 GPU 或导入已有实验，先配置 SSH，再按示例填写 `.local/servers.json`，重启服务后到「服务器」点「同步实验记录」。首次打开页面时会尝试采样，使用示例地址时可能看到连接错误，本机计划仍可浏览。[服务器配置](docs/commands.md#服务器配置)
 
 ## 日常使用

@@ -4,6 +4,7 @@ import argparse
 import json
 import sqlite3
 import subprocess
+from datetime import datetime
 from functools import partial
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -144,6 +145,15 @@ class Handler(SimpleHTTPRequestHandler):
             self.payload({'error': str(exc)}, 400)
 
 
+def code_version():
+    """返回程序目录当前的短提交号；取不到时为 unknown，便于核对监听进程跑的是哪版代码。"""
+    try:
+        result = subprocess.run(['git', '-C', str(config.PROGRAM_ROOT), 'rev-parse', '--short', 'HEAD'], capture_output=True, text=True, timeout=5)
+        return result.stdout.strip() or 'unknown'
+    except (OSError, subprocess.SubprocessError):
+        return 'unknown'
+
+
 def serve(port=8765, db=None):
     """启动本地页面；`deepsink web` 与 `python -m deepsink.web` 共用同一入口。"""
     db = Path(db or DEFAULT_DB)
@@ -156,7 +166,7 @@ def serve(port=8765, db=None):
         server.db = db.resolve()
         server.sync = Sync(server.db)
         server.controller = Controller(server.db)
-        print(f'DeepSink  http://127.0.0.1:{server.server_port}', flush=True)
+        print(f'DeepSink  http://127.0.0.1:{server.server_port}  ·  代码 {code_version()}  ·  {datetime.now().strftime("%Y-%m-%d %H:%M:%S")}', flush=True)
         try:
             server.serve_forever()
         except KeyboardInterrupt:

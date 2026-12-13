@@ -268,3 +268,13 @@ python -m unittest discover -s tests -t .
 npm --prefix frontend test
 npm --prefix frontend run build
 ```
+
+改了后端接口或重新构建前端后，用重启脚本换掉正在跑的旧进程，不要只在浏览器里刷新。
+
+```sh
+python scripts/restart_web.py --port 8765
+```
+
+- 脚本结束同端口的旧看板进程，用当前代码启动新进程，并核对 `/api/board` 与 `/api/run-curves`：后者必须返回提示 `需要 run_id` 的 400，返回 404 说明仍是旧代码。
+- 启动横幅打印代码短提交号和启动时间，可与 `git log -1` 对照；日志写入 `.local/logs/web-<时间戳>.out.log` 和 `.err.log`。
+- 启动后同端口只保留一个进程；脚本发现多余进程会报错并列出进程号。

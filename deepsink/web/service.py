@@ -11,6 +11,8 @@ from threading import Lock, Thread
 
 from .. import DEFAULT_DB
 from .. import config
+from ..baselines import baseline_data as read_baselines
+from ..baselines import baseline_selection, extend_results
 from ..comparison import export_custom, load_comparison, load_custom, merged_view, plan_coverage
 from ..comparison_layout import comparison_view, plan_rules
 from ..dispatch_store import control_data
@@ -121,7 +123,10 @@ def custom_data(db, params):
 
 
 def comparison_data(db, params):
-    """复用 llm_tfp 的运行结果和 board 的计划布局，返回完整来源明细、逐计划覆盖数与待补项；mode=all 输出合并总表。"""
+    """复用 llm_tfp 的运行结果和 board 的计划布局，返回完整来源明细、逐计划覆盖数与待补项；mode=all 输出合并总表。
+
+    勾选文献基准时只在本接口内合并只读结果，任务、运行、覆盖数与待补项都不随之变化。
+    """
     mode = (params.get('mode') or ['plan'])[0]
     if mode not in ('plan', 'all', 'custom'):
         raise ValueError('对比模式仅支持 plan、all 或 custom')
@@ -130,8 +135,15 @@ def comparison_data(db, params):
     ids = plan_scope(params) if mode == 'all' else params.get('plan', [])
     data = load_comparison(db, servers=params.get('server', []), datasets=params.get('dataset', []), models=params.get('model', []), seeds=[int(v) for v in params.get('seed', [])], horizon=int(params.get('horizon', [-1])[0]), plans=ids)
     extras = dict(scope=data['scope'], coverage=data['coverage'], pending=data['pending'])
+    baseline_meta = None
+    baseline = baseline_scope(params)
+    if baseline:
+        baseline_meta, baseline_results, baseline_sources = baseline_selection(*baseline)
+        if len(baseline_results):
+            data['results'] = extend_results(data['results'], baseline_results)
+            data['sources'] = [*data['sources'], *baseline_sources]
     if not data['sources']:
-        return dict(columns=[], rows=[], skipped=data['skipped'], **extras)
+        return dict(columns=[], rows=[], skipped=data['skipped'], baseline=baseline_meta, **extras)
     if mode == 'all':
         matrix = merged_view(data)
     else:
@@ -141,7 +153,26 @@ def comparison_data(db, params):
     label_rows = json.loads(labels.to_json(orient='records'))
     values = json.loads(view.to_json(orient='values', double_precision=15))
     columns = [list(pair) for pair in view.columns]
-    return dict(columns=columns, rows=[dict(label=label, values=line, sources={dataset: [dict(source) for source in items] for dataset, items in refs.items()}) for label, line, refs in zip(label_rows, values, sources)], skipped=data['skipped'], **extras)
+    rows = []
+    for label, line, refs in zip(label_rows, values, sources):
+        items = {dataset: [dict(source) for source in entries] for dataset, entries in refs.items()}
+        origin = 'baseline' if any(source.get('origin') == 'baseline' for entries in items.values() for source in entries) else 'own'
+        rows.append(dict(label=label, values=line, sources=items, origin=origin))
+    return dict(columns=columns, rows=rows, skipped=data['skipped'], baseline=baseline_meta, **extras)
+
+
+def baseline_scope(params):
+    """读取页面勾选的基准集与模型；未选择基准集时返回 None，模型为空表示只取说明不并入表格。"""
+    key = (params.get('baseline') or [''])[0]
+    if not key:
+        return None
+    models = [part for value in params.get('baseline_models', []) for part in value.split(',') if part]
+    return key, list(dict.fromkeys(models))
+
+
+def baseline_set(params):
+    """读取一个预设的文献基准集；未指定时默认 LargeST，非法键由基准模块报错。"""
+    return read_baselines((params.get('set') or ['largest'])[0])
 
 
 EXPORT_ARTIFACTS = {'plan': ('xlsx', False, 'comparison.xlsx'), 'merged': ('xlsx', True, 'comparison_merged.xlsx'), 'csv': ('csv', False, 'results.csv'), 'json': ('csv', False, 'sources.json'), 'latex': ('latex', False, 'comparison.tex')}
@@ -177,7 +208,7 @@ def export_download(db, params):
     extras = ['json'] if fmt == 'json' else []
     with tempfile.TemporaryDirectory(prefix='board-export-') as folder:
         report = Path(folder) / 'report'
-        export_results(db, report, kind, servers=params.get('server', []), datasets=params.get('dataset', []), horizon=horizon, plans=plans, single_sheet=single_sheet, extras=extras)
+        export_results(db, report, kind, servers=params.get('server', []), datasets=params.get('dataset', []), horizon=horizon, plans=plans, single_sheet=single_sheet, extras=extras, baselines=baseline_scope(params))
         payload = (report / name).read_bytes()
     scope = 'overall' if horizon == -1 else 'horizon-' + str(horizon)
     label = 'all-plans' if mode == 'all' else '-'.join(plans)

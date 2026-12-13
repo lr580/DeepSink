@@ -12,7 +12,7 @@ from urllib.parse import parse_qs, unquote, urlsplit
 from .. import DEFAULT_DB, config
 from ..controller import Controller, dispatch_preview
 from ..servers import SERVERS
-from .service import Sync, board_data, comparison_data, export_download, live_server, queue_change, save_plan
+from .service import Sync, baseline_set, board_data, comparison_data, export_download, live_server, queue_change, save_plan
 
 DEV_ORIGINS = {'http://127.0.0.1:5173', 'http://localhost:5173'}
 """ 允许写请求的开发代理来源；只放行本机 5173（vite），其它来源仍按同源校验拒绝。 """
@@ -88,6 +88,8 @@ class Handler(SimpleHTTPRequestHandler):
                 result = board_data(self.server.db)
             elif url.path == '/api/comparison':
                 result = comparison_data(self.server.db, parse_qs(url.query))
+            elif url.path == '/api/baselines':
+                result = baseline_set(parse_qs(url.query))
             elif url.path == '/api/export':
                 return self.download(export_download(self.server.db, parse_qs(url.query)))
             elif url.path == '/api/sync':

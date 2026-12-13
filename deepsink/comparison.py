@@ -12,6 +12,7 @@ from hashlib import sha256
 from pathlib import Path
 
 from . import config
+from .baselines import baseline_selection, extend_results
 
 
 DEFAULT_EXPORTS = config.EXPORTS_DIR
@@ -354,6 +355,14 @@ def merged_view(data):
     return comparison_view(data['results'], data['sources'], factors, seeds, single_sheet=True)
 
 
+def _source_note(row):
+    """单元格批注：自有运行保留运行身份，文献基准标注来源与预设口径。"""
+    if row.get('origin') == 'baseline':
+        paper = ' '.join(str(value) for value in (row.get('venue'), row.get('year')) if value) or '来源待补'
+        return f"基准（文献） | {row.get('model')} | {paper} | {row.get('baseline_filter') or ''}"
+    return f"{row['run_id']} | seed={row['seed']} | {row['server_id']} | input={row['input_len']} | output={row['output_len']}"
+
+
 def _write_excel(results, rows, output, to_excel, *, labels='compact', sheet_name='baselines', plan=None, merged_factors=None, merged_seeds=()):
     """按方案并排各数据集指标，在每个数值的批注中保留原始运行身份。"""
     from .comparison_layout import comparison_view, plan_rules
@@ -406,7 +415,7 @@ def _write_excel(results, rows, output, to_excel, *, labels='compact', sheet_nam
                 if cell.value is None or dataset not in source_row:
                     continue
                 entries = source_row[dataset]
-                note = '\n'.join(f"{r['run_id']} | seed={r['seed']} | {r['server_id']} | input={r['input_len']} | output={r['output_len']}" for r in entries)
+                note = '\n'.join(_source_note(r) for r in entries)
                 if merged:
                     note += '\nPlan: ' + ', '.join(entries[0].get('plan_ids', ()))
                 cell.comment = Comment(note, 'BasicTS')
@@ -504,7 +513,7 @@ def _publish_default(staging, output):
             raise
 
 
-def export_results(db, output=None, fmt='csv', *, root=None, servers=(), datasets=(), seeds=(), models=(), horizon=-1, plans=(), labels='compact', extras=(), single_sheet=False):
+def export_results(db, output=None, fmt='csv', *, root=None, servers=(), datasets=(), seeds=(), models=(), horizon=-1, plans=(), labels='compact', extras=(), single_sheet=False, baselines=None):
     """默认在 exports 下刷新本次对比产物，指定其他路径时创建独立报告目录。"""
     output = DEFAULT_EXPORTS if output is None else Path(output).expanduser()
     shared = output.resolve() == DEFAULT_EXPORTS.resolve()
@@ -520,6 +529,13 @@ def export_results(db, output=None, fmt='csv', *, root=None, servers=(), dataset
     if not shared and (output.exists() or output.is_symlink()):
         raise ValueError('导出目录已存在，拒绝覆盖：' + str(output))
     data = load_comparison(db, root=root, servers=servers, datasets=datasets, seeds=seeds, models=models, horizon=horizon, plans=plans, default_by_plan=fmt == 'xlsx')
+    # 文献基准只追加到本次导出数据里；任务、覆盖数、待补项与计划分组仍按自有运行计算。
+    baseline_meta, baseline_rows, baseline_sources = (None, None, [])
+    if baselines:
+        baseline_meta, baseline_rows, baseline_sources = baseline_selection(*baselines)
+        if len(baseline_rows):
+            data['results'] = extend_results(data['results'], baseline_rows)
+            data['sources'] = [*data['sources'], *baseline_sources]
     selected, results, sources, skipped = data['plans'], data['results'], data['sources'], data['skipped']
     if not len(results) and (not selected or fmt != 'xlsx'):
         reasons = '; '.join(dict.fromkeys(item['reason'] for item in skipped)) or '没有匹配任务'
@@ -527,6 +543,12 @@ def export_results(db, output=None, fmt='csv', *, root=None, servers=(), dataset
     if single_sheet and not sources:
         raise ValueError('所选计划均没有符合筛选条件的完整指标，未生成工作簿')
     groups = plan_groups(data)
+    # 逐计划工作表各自带上勾选的基准行；合并总表直接用整份数据，避免同一基准按计划重复。
+    if baseline_rows and not single_sheet:
+        for group in groups:
+            if group['rows']:
+                group['results'] = extend_results(group['results'], baseline_rows)
+                group['rows'] = [*group['rows'], *baseline_sources]
     for group in groups:
         group['sheet_name'] = 'comparison' if single_sheet else (None if fmt == 'xlsx' and not group['rows'] else group['sheet_name'])
     from .comparison_layout import single_sheet_rules
@@ -550,7 +572,7 @@ def export_results(db, output=None, fmt='csv', *, root=None, servers=(), dataset
                     writer.writeheader()
                     writer.writerows(dict(row, horizon='') for row in rows)
         if 'json' in extras:
-            report = dict(scope=data['scope'], mape_unit='percent', rows=sources, skipped=skipped, pending=data['pending'], coverage=data['coverage'], note='原样展示已登记指标；未重新审计，不代表正式比较准入。未知 split 为空，未知窗口为 -1。')
+            report = dict(scope=data['scope'], mape_unit='percent', baseline=baseline_meta, rows=sources, skipped=skipped, pending=data['pending'], coverage=data['coverage'], note='原样展示已登记指标；未重新审计，不代表正式比较准入。未知 split 为空，未知窗口为 -1。')
             if selected:
                 report['plans'] = [dict(plan_id=group['plan_id'], title=group['title'], sheet_name=group['sheet_name'], coverage=group['coverage'], rows=group['rows'], skipped=group['skipped']) for group in groups]
             (staging / 'sources.json').write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding='utf-8')
@@ -569,8 +591,9 @@ def export_results(db, output=None, fmt='csv', *, root=None, servers=(), dataset
         elif fmt == 'latex':
             # 标签中包含路径和下划线；作为 LaTeX 正文转义，原始 CSV 仍保留完整显示名。
             escapes = {'\\': r'\textbackslash{}', '&': r'\&', '%': r'\%', '$': r'\$', '#': r'\#', '_': r'\_', '{': r'\{', '}': r'\}', '~': r'\textasciitilde{}', '^': r'\textasciicircum{}'}
-            for result in results:
-                result.model = re.sub(r'[\\&%$#_{}~^]', lambda match: escapes[match[0]], result.model)
+            for result, source in zip(results, sources):
+                name = result.model + ' (baseline)' if source.get('origin') == 'baseline' else result.model
+                result.model = re.sub(r'[\\&%$#_{}~^]', lambda match: escapes[match[0]], name)
             text = results.to_latex_table(datasets=dataset_names, latex_bold_best=False)
             (staging / 'comparison.tex').write_text(text, encoding='utf-8')
         if shared:

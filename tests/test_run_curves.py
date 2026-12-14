@@ -43,6 +43,11 @@ class RunCurvesTests(unittest.TestCase):
     def call(self, **params):
         return service.run_curves(self.db, {'run_id': [self.run_id], **params})
 
+    def test_whitelist_covers_all_thirteen_scalars(self):
+        self.assertEqual(len(service.CURVE_TAGS), 13)
+        for tag in ('train/loss', 'train/MAE', 'train/MAPE', 'train/RMSE', 'train/lr', 'val/loss', 'val/MAE', 'val/MAPE', 'val/RMSE', 'test/loss', 'test/MAE', 'test/MAPE', 'test/RMSE'):
+            self.assertIn(tag, service.CURVE_TAGS)
+
     def test_reads_whitelisted_series_from_run_output_dir_and_caches(self):
         with patch.object(service, 'remote_command', return_value=self.result(self.payload())) as remote:
             first = self.call(tags=['../../etc/passwd'])
@@ -55,6 +60,7 @@ class RunCurvesTests(unittest.TestCase):
         self.assertIn("root = '/repo root/BasicTS'", script)
         self.assertIn("relative = 'checkpoints/demo'", script)
         self.assertIn('val/MAE', script)
+        self.assertIn('test/MAPE', script)
         self.assertNotIn('passwd', script)
         self.assertEqual(remote.call_args.kwargs['timeout'], 20)
         self.assertEqual(first['source'], 'tensorboard')

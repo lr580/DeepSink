@@ -29,8 +29,8 @@ WRAPPER = config.SSH_WRAPPER
 REPO_SIZE_CACHE = {}
 """ 按服务器缓存 du 结果；成功缓存 10 分钟，失败缓存 2 分钟，避免每次采样都跑 du。 """
 
-CURVE_TAGS = ('val/MAE', 'train/loss', 'val/RMSE', 'train/lr')
-""" 训练曲线阶段 0 支持的标量白名单；客户端只能选择这里列出的指标，不能扩展抓取范围。 """
+CURVE_TAGS = ('train/loss', 'train/MAE', 'train/MAPE', 'train/RMSE', 'train/lr', 'val/loss', 'val/MAE', 'val/MAPE', 'val/RMSE', 'test/loss', 'test/MAE', 'test/MAPE', 'test/RMSE')
+""" 训练曲线支持的 13 个标量白名单；不含去重假设（loss 与 MAE 是否同值取决于配置的损失函数），客户端不能扩展抓取范围。 """
 
 CURVE_PREFIXES = ('checkpoints/', 'logs/')
 """ 允许读取曲线的仓库内目录前缀；执行目录来自运行记录，仍在此处再校验一次。 """

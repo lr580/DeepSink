@@ -50,7 +50,7 @@ test('帮助目录、状态标签和正文使用可重开的章节链接，看�
   assert.equal(sections.find(s=>s.id===statusSection('paused')).level,4)
   // 帮助页标注的显示名必须与 STATUS_LABELS 一致，旧显示名不再出现。
   assert.match(source,/`audit_passed`（已完成）/)
-  assert.match(source,/`preflight_revised`（方案已改未训练）/)
+  assert.match(source,/`preflight_revised`（未训练）/)
   assert.doesNotMatch(source,/（审计通过）|（预检已修订）/)
   const html=sections.map(s=>s.html).join('')
   assert.match(html,/href="#help\?anchor=/)

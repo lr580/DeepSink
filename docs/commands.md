@@ -17,7 +17,7 @@
   - 在 `.local/config.json` 设置 `workspace`，或用环境变量 `DEEPSINK_WORKSPACE` 覆盖。相对的 `workspace` 按启动命令所在目录解析，跨目录使用时建议填绝对路径。
   - `ssh_wrapper` 和 `verified_writers` 的相对路径以研究工作区为基准。独立部署时可将 `ssh_wrapper` 设为本仓库 `scripts/windows_sysu_ssh.sh` 的绝对路径。[配置示例](../config/config.example.json) · [路径解析](../deepsink/config.py)
 - **本机数据目录**默认是 `.local/`，可用 `DEEPSINK_LOCAL_DIR` 指定其他目录。这里保存唯一控制库 `db.sqlite3`、连接配置 `servers.json`、导出 `exports/` 和日志 `logs/`。控制库只在本机维护，排除在 Git 同步范围外。
-  - 首次创建计划或导入扫描报告时自动建库。网页和 CLI 共用这份库。[首次启动](../README.md#第一次打开看板)
+  - 首次创建计划或导入扫描报告时自动建库。网页和 CLI 共用这份库。[快速开始](../README.md#快速开始)
   - `deepsink web --port 8766 --db .local/copy.sqlite3` 可在另一端口打开已有的本机副本。服务仅监听 `127.0.0.1`。查询、计划、队列和导入命令的 `--db` 也放在具体子命令后。
 
 ## 服务器配置

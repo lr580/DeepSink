@@ -16,59 +16,29 @@ DeepSink 是一个科研实验看板，帮你在本机安排多台服务器上�
 
 ## 快速开始
 
-以下命令都在 DeepSink 仓库根目录执行。从 BasicTS 主仓开始时，先运行 `cd board`。已有前端构建和任务库时，直接运行 `python -m deepsink web`，打开 [本机看板](http://127.0.0.1:8765/)。
-
-### 首次安装
-
-准备 Python 3.9+ 和带 npm 的 Node.js（推荐 22 版）。需要结果对比时选 Python 3.10+，并安装[对比依赖](docs/commands.md#安装对比依赖)。
+在 DeepSink 仓库根目录执行以下两条命令，从 BasicTS 主仓开始时先运行 `cd board`。准备 Python 3.9+ 和带 npm 的 Node.js（推荐 22 版）；需要结果对比时选 Python 3.10+，并安装[对比依赖](docs/commands.md#安装对比依赖)。
 
 ```sh
-python -m pip install -e .
-npm --prefix frontend ci
-npm --prefix frontend run build
+python scripts/install.py
+deepsink start
 ```
 
-### 第一次打开看板
+- 首次安装和已安装后的更新都执行第一条命令；装好后才有 `deepsink` 命令入口。
+- **安装（已安装则更新）**：`python scripts/install.py` 拉取 Git 远端、安装 Python 包、重装前端依赖并构建。重复执行即更新；工作树有未提交改动或与远端分叉时跳过拉取，用现有代码继续。
+- **启动**：`deepsink start` 同时启动网页和调度器，打开 [http://127.0.0.1:8765/](http://127.0.0.1:8765/)。重复执行会先请求调度器停止，结束后再换掉旧看板进程并重启两者，更新代码后同样用它让本机进程用上新代码；日志写入 `.local/logs/`，首次启动自动创建空任务库。调度器启动后按队列自动派发，需要暂停时在「进行中任务」点「停止新增派发」。[启动与停止](docs/board_controller.md#启动查看与停止)
+- **后台常驻**：`deepsink start` 启动的网页和调度器都是脱离终端的后台进程，关掉终端窗口不会停止；本机关机或重启后需要重新执行 `deepsink start`。
+- **停止**：`deepsink stop` 停止新增派发并关闭网页后端，已下发到服务器的训练继续跑完；只想暂停派发不关网页时，在「进行中任务」点「停止新增派发」。
 
-已有 `.local/db.sqlite3` 时，从第 3 步开始。
+首次使用时补充两件事：
 
-1. 确认研究工作区。默认使用 DeepSink 的上级目录，计划快照会写入该目录下的 `docs/RESEARCH_BOARD.md`。独立克隆时，可先用 `DEEPSINK_WORKSPACE` 指向自己的研究项目。[目录与配置](docs/commands.md#工作区和本机数据)
-2. 在当前目录准备一份 UTF-8 编码的 `plan.md`，写下研究问题和下一步。创建第一份计划时，DeepSink 会自动建立本机任务库。命令里的 `scale` 是计划的名字（`--id`），可以换成自己的名字。
+1. 确认研究工作区。默认使用 DeepSink 的上级目录，计划快照写入该目录下的 `docs/RESEARCH_BOARD.md`；独立克隆时用 `DEEPSINK_WORKSPACE` 指向自己的研究项目。[目录与配置](docs/commands.md#工作区和本机数据)
+2. 准备一份 UTF-8 编码的 `plan.md`，写下研究问题和下一步，用命令创建计划。`scale` 是计划的名字（`--id`），可以换成自己的名字。
 
    ```sh
    deepsink plan create --id scale --title "比较单尺度与多尺度输入" --file plan.md
    ```
 
-3. 启动服务，打开 [http://127.0.0.1:8765/](http://127.0.0.1:8765/)，在「实验计划」查看正文。
-
-   ```sh
-   deepsink web
-   ```
-
-   改了后端代码或重建前端后，运行 `python scripts/restart_web.py` 换掉旧进程；脚本会核对新接口不再是 404，并打印启动横幅里的代码版本。[重启说明](docs/commands.md#开发与测试)
-
-4. 要查看远端 GPU 或导入已有实验，先配置 SSH，再按示例填写 `.local/servers.json`，重启服务后到「服务器」点「同步实验记录」。首次打开页面时会尝试采样，使用示例地址时可能看到连接错误，本机计划仍可浏览。[服务器配置](docs/commands.md#服务器配置)
-
-### 更新
-
-已装好的看板按下面顺序升到最新代码。
-
-```sh
-git pull
-python -m pip install -e .
-npm --prefix frontend ci
-npm --prefix frontend run build
-python scripts/restart_web.py --port 8765
-```
-
-- **拉代码。** 本机是唯一 controller，先在网页点「停止新增派发」，`git pull` 期间不运行 `deepsink web` 和 `deepsink controller`。服务器上已启动的训练照常跑完，队列里未下发的任务等重启 controller 后再派发。[启动、查看与停止](docs/board_controller.md#启动查看与停止)
-  - `git pull` 只更新代码和文档，`.local/` 里的控制库与配置不在 Git 里，不会被覆盖。
-- **重装 Python 包。** 用 `python -m pip install -e .` 刷新入口和依赖；装了对比依赖时按需重装。[安装对比依赖](docs/commands.md#安装对比依赖)
-- **装前端依赖。** `npm --prefix frontend ci` 按 `package-lock.json` 重建 `node_modules`，原有目录会被清掉。
-  - 中途打断会让 `vite`、`esbuild` 缺失，构建报 `'vite' is not recognized`，重跑一次 `npm ci` 补上。
-  - 结束时提示 esbuild 的 install-scripts 未批准时，先运行 `npm --prefix frontend install-scripts approve esbuild`，再重跑 `npm ci`。
-- **构建前端。** `npm --prefix frontend run build` 生成 `frontend/dist/`，后端直接读这份产物，不构建就看不到新界面。
-- **重启后端。** `python scripts/restart_web.py --port 8765` 结束同端口旧进程并用新代码启动，核对通过时打印启动横幅里的短提交号和日志路径。[开发与测试](docs/commands.md#开发与测试)
+   要查看远端 GPU 或导入已有实验，先配置 SSH，再按示例填写 `.local/servers.json`，重启服务后到「服务器」点「同步实验记录」。[服务器配置](docs/commands.md#服务器配置)
 
 ## 日常使用
 

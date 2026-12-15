@@ -5,6 +5,7 @@ import json
 import os
 import shlex
 import subprocess
+import time
 from pathlib import Path
 from threading import Event, Lock, Thread
 from uuid import uuid4
@@ -251,13 +252,23 @@ class Controller:
                 except Exception as exc:
                     self.error = str(exc)
                 self.publish(True)
-                if self.stop_event.wait(self.interval):
+                if self.pause(self.interval):
                     break
         finally:
             self.publish(False)
             if self.lease:
                 self.lease.close()
                 self.lease = None
+
+    def pause(self, seconds):
+        """等待下一轮时每秒检查停止请求，外部停止不必等满整个轮询间隔。"""
+        deadline = time.monotonic() + seconds
+        while not self.stop_event.is_set() and time.monotonic() < deadline:
+            if self.stop_path.exists():
+                self.stop_event.set()
+            else:
+                time.sleep(min(1, max(deadline - time.monotonic(), 0)))
+        return self.stop_event.is_set()
 
     def stop(self):
         """暂停新增派发，正在核对的一轮结束后释放本机锁，远端运行继续。"""

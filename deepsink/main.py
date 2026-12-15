@@ -7,6 +7,8 @@ Task、运行摘要和指标事务性登记。list/show/report/export 从任务�
 示例：deepsink scan --server-id new
       deepsink import report.json
       deepsink list --dataset SD --seed 42
+      deepsink start
+      deepsink stop
       deepsink web
 
 双服连接及原件收集由 `deepsink scan remote` 负责。通过 --db 显式打开旧扫描库仍可查询。
@@ -241,6 +243,19 @@ def _controller(args):
     return 0
 
 
+def _register_launch_commands(commands) -> None:
+    """一键启停只登记参数，调度依赖在实际执行时再加载。"""
+    start_command = commands.add_parser('start', help='同时启动本机看板和调度器')
+    start_command.set_defaults(handler=_start)
+    start_command.add_argument('--port', type=int, default=8765)
+    start_command.add_argument('--interval', type=int, default=30, help='调度器轮询间隔秒数，至少 5 秒')
+    start_command.add_argument('--python', default=sys.executable, help='运行看板和调度器的解释器')
+    start_command.add_argument('--wait', type=float, default=25, help='等待看板接口就绪的秒数')
+    stop_command = commands.add_parser('stop', help='停止本机看板并停止新增派发')
+    stop_command.set_defaults(handler=_stop)
+    stop_command.add_argument('--port', type=int, default=8765)
+
+
 def build_parser() -> argparse.ArgumentParser:
     """组装固定的命令结构，不加载数据库、扫描器或导出依赖。"""
     parser = argparse.ArgumentParser(description='实验任务看板')
@@ -249,6 +264,7 @@ def build_parser() -> argparse.ArgumentParser:
     _register_plan_commands(commands)
     _register_queue_commands(commands)
     _register_controller_commands(commands)
+    _register_launch_commands(commands)
     _register_task_commands(commands)
     return parser
 
@@ -408,6 +424,20 @@ def _refresh_exports(args) -> int:
 def _web(args) -> int:
     from .web.__main__ import serve
     serve(port=args.port, db=args.db)
+    return 0
+
+
+def _start(args) -> int:
+    """先停调度器再更换网页，最后拉起独立调度器并打印两处日志位置。"""
+    from .launcher import start
+    start(port=args.port, interval=args.interval, python=args.python, wait=args.wait)
+    return 0
+
+
+def _stop(args) -> int:
+    """停止新增派发并关闭网页后端；远端已启动的训练不受影响。"""
+    from .launcher import stop
+    stop(port=args.port)
     return 0
 
 

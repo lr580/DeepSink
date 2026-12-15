@@ -54,7 +54,8 @@ test('每个系列的颜色、线型、点形状与柱状填充图案都不同�
   const styles = Array.from({length: 12}, (_, index) => seriesStyle(index))
   assert.equal(new Set(styles.map(item => item.color)).size, 12)
   assert.deepEqual(styles.slice(0, 6).map(item => item.dash), ['', '7 4', '2.5 4', '11 3 2 3', '15 5', '5 3 2 3 2 3'])
-  assert.deepEqual(styles.slice(0, 6).map(item => item.marker), ['circle', 'square', 'triangle', 'diamond', 'cross', 'plus'])
+  assert.deepEqual(styles.slice(0, 6).map(item => item.marker), ['circle', 'square', 'triangle', 'triangle-down', 'diamond', 'cross'])
+  assert.equal(new Set(styles.map(item => item.marker)).size, 8)
   assert.deepEqual(styles.slice(0, 6).map(item => item.hatch), ['solid', 'slash', 'backslash', 'grid', 'dots', 'horizontal'])
   // 8 条以内四种提示的组合两两不同，8 条以上才开始复用。
   const eight = Array.from({length: 8}, (_, index) => seriesStyle(index))
@@ -94,6 +95,8 @@ test('弹窗渲染折线图、y 轴截断说明与可点选的图例', async () 
     assert.match(html, /class="tag lit"[^>]*>文献/)
     assert.equal((html.match(/class="legend-item/g) || []).length, 2)
     assert.match(html, /MAE 10\.00/)
+    // 8 种点形状都要有真实的 symbol 定义，避免缺项退化成同一个方块。
+    for (const marker of ['circle', 'square', 'triangle', 'triangle-down', 'diamond', 'cross', 'plus', 'star']) assert.match(html, new RegExp(`id="mk-${marker}"`))
     // 正文只留标题、控件与图；y 轴截断说明改挂在轴旁标记与图表悬停上。
     assert.match(html, /class="axis-badge"/)
     assert.match(html, />y 轴 ≠ 0</)

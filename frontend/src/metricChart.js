@@ -3,7 +3,7 @@ export const METRICS = ['MAE', 'MAPE', 'RMSE']
 // 颜色、线型、点形状与填充图案各有一组，按系列序号循环分配；系列不超过 8 个时四种提示两两不同，不只靠颜色区分。
 const COLORS = ['#227152', '#b4621a', '#2f5f9e', '#8a3b6d', '#4a7d24', '#a03a2c', '#5b4a9e', '#1f7a7a', '#8a6a1f', '#4b6470', '#a1547d', '#3a7a45']
 const DASHES = ['', '7 4', '2.5 4', '11 3 2 3', '15 5', '5 3 2 3 2 3', '1 3', '9 3 3 3']
-const MARKERS = ['circle', 'square', 'triangle', 'diamond', 'cross', 'plus', 'star', 'bar']
+const MARKERS = ['circle', 'square', 'triangle', 'triangle-down', 'diamond', 'cross', 'plus', 'star']
 const HATCHES = ['solid', 'slash', 'backslash', 'grid', 'dots', 'horizontal', 'vertical', 'cross']
 
 export function seriesStyle(index) { return { color: COLORS[index % COLORS.length], dash: DASHES[index % DASHES.length], marker: MARKERS[index % MARKERS.length], hatch: HATCHES[index % HATCHES.length] } }

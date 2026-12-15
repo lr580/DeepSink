@@ -45,7 +45,7 @@ export function plotDomain(series) {
 export function chartFrame({ datasets, series, width = 1120, height = 360 }) {
   const domain = plotDomain(series)
   if (!domain || !datasets.length) return null
-  const left = 84, right = 26, top = 24, bottom = 56
+  const left = 84, right = 26, top = 26, bottom = 56
   const band = (width - left - right) / datasets.length
   const plotHeight = height - top - bottom
   const x = index => left + band * (index + 0.5)

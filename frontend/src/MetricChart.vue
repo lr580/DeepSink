@@ -3,7 +3,7 @@ import {computed,ref} from 'vue'
 import {tip} from './tip'
 import {METRICS,barRect,buildSeries,chartFrame,metricValue} from './metricChart'
 const vTip=tip
-const props=defineProps({columns:{type:Array,default:()=>[]},rows:{type:Array,default:()=>[]},digits:{type:Number,default:2},scope:{type:String,default:''}})
+const props=defineProps({columns:{type:Array,default:()=>[]},rows:{type:Array,default:()=>[]},digits:{type:Number,default:2}})
 const metric=ref('MAE'),kind=ref('line'),hidden=ref([])
 const built=computed(()=>buildSeries(props.columns,props.rows,metric.value))
 // 隐藏只按系列名记录：切换指标或图型时仍在图例里保留勾选状态，不会自己冒出来。
@@ -13,8 +13,8 @@ const percent=computed(()=>metric.value==='MAPE')
 const fmt=value=>metricValue(value,props.digits)
 const unit=value=>fmt(value)+(percent.value?'%':'')
 const rangeText=computed(()=>frame.value?fmt(frame.value.lo)+'–'+fmt(frame.value.hi)+(percent.value?'%':''):'')
-// y 轴被截断时在图内与悬停里都说明清楚，避免把柱高或折线落差当成相对 0 的比例。
-const noteText=computed(()=>`y 轴 ${rangeText.value}：按数据范围收紧、未从 0 开始，${kind.value==='bar'?'柱高只表示范围差':'落差被放大'}，读比例请看数值。`)
+// y 轴截断只在悬停里说明：图表标题、轴旁标记与数据点提示都带这句，正文不再占行。
+const axisTip=computed(()=>`y 轴 ${rangeText.value}：按数据范围收紧、未从 0 开始，${kind.value==='bar'?'柱高只表示范围差':'落差被放大'}，读比例请看数值。`)
 const emptyText=computed(()=>built.value.series.length?(visible.value.length?'':'全部系列已隐藏，点图例恢复'):'当前筛选下没有可作图的数值')
 const rotateX=computed(()=>built.value.datasets.length>5)
 function toggle(key){hidden.value=hidden.value.includes(key)?hidden.value.filter(item=>item!==key):[...hidden.value,key]}
@@ -26,14 +26,13 @@ const bars=computed(()=>{const f=frame.value;if(!f||kind.value!=='bar')return []
 </script>
 <template>
 <div class="chart">
-<div class="chart-controls"><div class="seg chart-seg" v-tip="'一张图只画一个指标；MAPE 按百分数显示'"><button v-for="name in METRICS" :key="name" :class="{on:metric===name}" @click="metric=name">{{name==='MAPE'?'MAPE (%)':name}}</button></div><div class="seg chart-seg" v-tip="'折线与柱状只是画法不同，取数、坐标系与缩放完全一致'"><button :class="{on:kind==='line'}" @click="kind='line'">折线</button><button :class="{on:kind==='bar'}" @click="kind='bar'">柱状</button></div><small class="chart-meta">{{built.series.length}} 条方案 · {{built.datasets.length}} 个数据集{{scope?' · '+scope:''}}</small></div>
-<p class="chart-note" v-if="frame">{{noteText}}</p>
-<p class="chart-note muted" v-else>{{emptyText}}</p>
+<div class="chart-controls"><div class="seg chart-seg" v-tip="'一张图只画一个指标；MAPE 按百分数显示'"><button v-for="name in METRICS" :key="name" :class="{on:metric===name}" @click="metric=name">{{name==='MAPE'?'MAPE (%)':name}}</button></div><div class="seg chart-seg"><button :class="{on:kind==='line'}" @click="kind='line'">折线</button><button :class="{on:kind==='bar'}" @click="kind='bar'">柱状</button></div></div>
+<p class="chart-note muted" v-if="!frame">{{emptyText}}</p>
 <svg class="chart-defs" width="0" height="0" aria-hidden="true" focusable="false"><defs><pattern v-for="item in built.series" :key="'hatch-'+item.index" :id="'hatch-'+item.index" width="8" height="8" patternUnits="userSpaceOnUse" :patternTransform="patternAngle(item.hatch)"><rect width="8" height="8" :fill="item.color" fill-opacity="0.18"/><template v-if="item.hatch==='slash'||item.hatch==='backslash'"><line x1="0" y1="0" x2="0" y2="8" :stroke="item.color" stroke-width="2.4"/></template><template v-else-if="item.hatch==='grid'"><line x1="0" y1="0" x2="0" y2="8" :stroke="item.color" stroke-width="1.6"/><line x1="0" y1="0" x2="8" y2="0" :stroke="item.color" stroke-width="1.6"/></template><circle v-else-if="item.hatch==='dots'" cx="2.5" cy="2.5" r="1.7" :fill="item.color"/><line v-else-if="item.hatch==='horizontal'" x1="0" y1="4" x2="8" y2="4" :stroke="item.color" stroke-width="2"/><line v-else-if="item.hatch==='vertical'" x1="4" y1="0" x2="4" y2="8" :stroke="item.color" stroke-width="2"/><template v-else-if="item.hatch==='cross'"><line x1="0" y1="0" x2="8" y2="8" :stroke="item.color" stroke-width="1.6"/><line x1="8" y1="0" x2="0" y2="8" :stroke="item.color" stroke-width="1.6"/></template></pattern><symbol id="mk-circle" viewBox="-1 -1 2 2"><circle r="1"/></symbol><symbol id="mk-square" viewBox="-1 -1 2 2"><rect x="-0.82" y="-0.82" width="1.64" height="1.64"/></symbol><symbol id="mk-triangle" viewBox="-1 -1 2 2"><polygon points="0,-1 0.95,0.8 -0.95,0.8"/></symbol><symbol id="mk-diamond" viewBox="-1 -1 2 2"><polygon points="0,-1 1,0 0,1 -1,0"/></symbol><symbol id="mk-cross" viewBox="-1 -1 2 2"><path d="M-1,-1 L1,1 M1,-1 L-1,1" fill="none" stroke-width="0.4"/></symbol><symbol id="mk-plus" viewBox="-1 -1 2 2"><path d="M-1,0 L1,0 M0,-1 L0,1" fill="none" stroke-width="0.4"/></symbol><symbol id="mk-star" viewBox="-1 -1 2 2"><polygon points="0,-1 0.29,-0.31 1,-0.31 0.43,0.13 0.64,0.82 0,0.38 -0.64,0.82 -0.43,0.13 -1,-0.31 -0.29,-0.31"/></symbol><symbol id="mk-bar" viewBox="-1 -1 2 2"><rect x="-1" y="-0.3" width="2" height="0.6"/></symbol></defs></svg>
 <svg class="metric-chart" v-if="frame" :viewBox="'0 0 '+frame.width+' '+frame.height" role="img" :aria-label="metric+' 对比图，共 '+visible.length+' 条方案'">
-<title>{{metric}}{{percent?' (%)':''}} 对比：{{visible.length}} 条方案、{{built.datasets.length}} 个数据集；y 轴 {{rangeText}}，未从 0 开始</title>
+<title>{{metric}}{{percent?' (%)':''}} 对比：{{visible.length}} 条方案、{{built.datasets.length}} 个数据集；{{axisTip}}</title><g class="axis-badge"><rect :x="frame.width-frame.right-104" y="1" width="104" height="22" rx="5"/><text :x="frame.width-frame.right-52" y="17" text-anchor="middle">y 轴 ≠ 0</text><title>{{axisTip}}</title></g>
 <g class="grid"><line v-for="(tick,i) in frame.ticks" :key="'g'+i" :x1="frame.left" :x2="frame.width-frame.right" :y1="frame.y(tick)" :y2="frame.y(tick)"/></g>
-<g class="axis"><text v-for="(tick,i) in frame.ticks" :key="'y'+i" :x="frame.left-12" :y="frame.y(tick)+5" text-anchor="end">{{fmt(tick)}}</text><text v-for="(name,i) in built.datasets" :key="'x'+i" :x="frame.x(i)" :y="frame.height-frame.bottom+24" :text-anchor="rotateX?'end':'middle'" :transform="rotateX?('rotate(-28 '+frame.x(i)+' '+(frame.height-frame.bottom+24)+')'):null">{{name}}</text><text :x="frame.left-12" :y="frame.top-8" text-anchor="end" class="axis-name">{{percent?metric+' (%)':metric}}</text></g>
+<g class="axis"><text v-for="(tick,i) in frame.ticks" :key="'y'+i" :x="frame.left-12" :y="frame.y(tick)+5" text-anchor="end">{{fmt(tick)}}{{percent?'%':''}}</text><text v-for="(name,i) in built.datasets" :key="'x'+i" :x="frame.x(i)" :y="frame.height-frame.bottom+24" :text-anchor="rotateX?'end':'middle'" :transform="rotateX?('rotate(-28 '+frame.x(i)+' '+(frame.height-frame.bottom+24)+')'):null">{{name}}</text></g>
 <template v-if="kind==='line'"><template v-for="item in lines" :key="item.key"><polyline v-for="(segment,si) in item.segments" :key="'s'+si" fill="none" :stroke="item.color" stroke-width="3" stroke-linejoin="round" :stroke-dasharray="item.dash||null" :points="segment.map(point=>point[0].toFixed(1)+','+point[1].toFixed(1)).join(' ')"/><use v-for="(point,pi) in item.points" :key="'m'+pi" :href="'#mk-'+item.marker" :x="point.x-5.5" :y="point.y-5.5" width="11" height="11" :fill="item.color" :stroke="item.color"/><circle v-for="(point,hi) in item.points" :key="'h'+hi" :cx="point.x" :cy="point.y" r="10" fill="transparent"><title>{{point.dataset}} · {{item.name}} · {{metric}} {{unit(point.value)}}</title></circle></template></template>
 <template v-else><rect v-for="bar in bars" :key="bar.key" :x="bar.x" :y="bar.y" :width="bar.width" :height="bar.height" :fill="bar.item.hatch==='solid'?bar.item.color:('url(#hatch-'+bar.item.index+')')" :fill-opacity="bar.item.hatch==='solid'?0.82:1" :stroke="bar.item.color" stroke-width="1.2"><title>{{bar.dataset}} · {{bar.item.name}} · {{metric}} {{unit(bar.value)}}</title></rect></template>
 </svg>
@@ -47,14 +46,14 @@ const bars=computed(()=>{const f=frame.value;if(!f||kind.value!=='bar')return []
 .chart-seg button{border:0;border-right:1px solid #dfe6e7;border-radius:0;background:#fff;color:#41545c;padding:8px 15px;font-size:17px}
 .chart-seg button:last-child{border-right:0}
 .chart-seg button.on{background:#e1f0e9;color:#126450;font-weight:600}
-.chart-meta{margin-left:auto;font-size:16px;color:#607078}
 .chart-note{margin:0;font-size:16.5px;color:#52656e;line-height:1.5}
 /* 图案与点形状的定义不需要占位，绝对定位后不参与排版。 */
 .chart-defs{position:absolute;width:0;height:0;overflow:hidden}
 .metric-chart{display:block;width:100%;height:auto;margin-top:3px}
 .metric-chart .grid line{stroke:#eceff0;stroke-width:1}
 .metric-chart .axis text{fill:#68777e;font-size:16px}
-.metric-chart .axis .axis-name{fill:#8a979d;font-weight:600}
+.metric-chart .axis-badge rect{fill:#f4f7f6;stroke:#cfdad6;stroke-dasharray:3 3}
+.metric-chart .axis-badge text{fill:#5a6f6a;font-size:14.5px}
 .legend{display:grid;grid-template-columns:repeat(auto-fit,minmax(250px,1fr));gap:7px}
 .legend-item{display:inline-flex;align-items:center;gap:7.5px;padding:1px 9px;border:1px solid #dce4e5;border-radius:5px;background:#fff;color:#33454d;font-size:15.5px;min-width:0;justify-content:flex-start}
 .legend-item:hover{background:#f3f6f6}

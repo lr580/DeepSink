@@ -86,7 +86,7 @@ test('弹窗渲染折线图、y 轴截断说明与可点选的图例', async () 
   const server = await createServer({root: fileURLToPath(new URL('..', import.meta.url)), plugins, optimizeDeps: {noDiscovery: true, include: []}, server: {middlewareMode: true, hmr: false}})
   try {
     const {default: MetricChart} = await server.ssrLoadModule('/src/MetricChart.vue')
-    const html = await renderToString(createSSRApp(MetricChart, {columns, rows, digits: 2, scope: 'Overall'}))
+    const html = await renderToString(createSSRApp(MetricChart, {columns, rows, digits: 2}))
     assert.match(html, /class="metric-chart"/)
     assert.match(html, /<polyline/)
     assert.match(html, /按数据范围收紧、未从 0 开始/)
@@ -94,6 +94,12 @@ test('弹窗渲染折线图、y 轴截断说明与可点选的图例', async () 
     assert.match(html, /class="tag lit"[^>]*>文献/)
     assert.equal((html.match(/class="legend-item/g) || []).length, 2)
     assert.match(html, /MAE 10\.00/)
+    // 正文只留标题、控件与图；y 轴截断说明改挂在轴旁标记与图表悬停上。
+    assert.match(html, /class="axis-badge"/)
+    assert.match(html, />y 轴 ≠ 0</)
+    assert.doesNotMatch(html, /class="chart-note/)
+    assert.doesNotMatch(html, /条方案 ·/)
+    assert.doesNotMatch(html, /折线与柱状只是画法不同/)
   } finally {
     await server.close()
   }

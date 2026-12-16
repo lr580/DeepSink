@@ -32,6 +32,9 @@ REPO_SIZE_CACHE = {}
 CURVE_TAGS = ('train/loss', 'train/MAE', 'train/MAPE', 'train/RMSE', 'train/lr', 'val/loss', 'val/MAE', 'val/MAPE', 'val/RMSE', 'test/loss', 'test/MAE', 'test/MAPE', 'test/RMSE')
 """ 训练曲线支持的 13 个标量白名单；不含去重假设（loss 与 MAE 是否同值取决于配置的损失函数），客户端不能扩展抓取范围。 """
 
+CURVE_BEST_TARGETS = ('val/loss', 'val/MAE', 'val/MAPE', 'val/RMSE')
+""" 允许按最小值判定最优轮次的验证指标；只有这四个误差类指标方向明确，其它目标指标（含 METRICS.BEST=max）只能报未知。 """
+
 CURVE_PREFIXES = ('checkpoints/', 'logs/')
 """ 允许读取曲线的仓库内目录前缀；执行目录来自运行记录，仍在此处再校验一次。 """
 
@@ -47,11 +50,13 @@ CURVE_CACHE = {}
 CURVE_SCRIPT = '''
 import glob
 import json
+import math
 import os
 
 root = __ROOT__
 relative = __RELATIVE__
 tags = __TAGS__
+targets = __TARGETS__
 limit = __LIMIT__
 points = __POINTS__
 
@@ -60,6 +65,50 @@ def answer(payload):
     """把结果写成一行 JSON 后结束；错误也走同一通道，由看板转成可读提示。"""
     print(json.dumps(payload, ensure_ascii=False, allow_nan=False))
     raise SystemExit(0)
+
+
+def unknown(reason):
+    """最优轮次判定不了时只给原因，页面据此显示「未知」，不用猜出来的轮次顶替。"""
+    return {'reason': reason}
+
+
+def pick_best(full, train_last_epoch):
+    """按最优权重文件名确定目标指标，再在完整序列上取最小的一轮；抽稀会漏掉中间点，所以比较必须在抽稀之前。"""
+    found = sorted(glob.glob(os.path.join(base, '*_best_val_*.pt')))
+    if len(found) != 1:
+        return unknown('运行目录里有 ' + str(len(found)) + ' 个最优权重文件，不能确定按哪个指标选轮次' if found else '运行目录里没有最优权重文件，不能确定按哪个指标选轮次')
+    name = os.path.splitext(os.path.basename(found[0]))[0]
+    if '_best_' not in name:
+        return unknown('最优权重文件名无法解析：' + name)
+    tag = name.split('_best_', 1)[1].replace('_', '/', 1)
+    if tag not in targets:
+        return unknown('最优权重的目标指标是 ' + tag + '，不在可按最小值判定的范围内')
+    if tag not in full:
+        return unknown('事件文件里没有 ' + tag + ' 曲线')
+    trains = [item for item in tags if item.startswith('train/') and item in full]
+    if not trains:
+        return unknown('事件文件里没有训练曲线，不能确认轮次与完整性')
+    train_steps = [int(item.step) for item in full[trains[0]]]
+    val_steps = [int(item.step) for item in full[tag]]
+    if not train_steps or not val_steps:
+        return unknown('训练或验证曲线没有数据点，不能判定最优轮次')
+    if min(train_steps) != 1:
+        return unknown('训练曲线自第 ' + str(min(train_steps)) + ' 轮开始，最优轮次可能不在本曲线内')
+    if min(val_steps) != 1:
+        return unknown('验证曲线自第 ' + str(min(val_steps)) + ' 次验证开始，无法换算回训练轮次')
+    if len(set(val_steps)) != len(val_steps) or len(val_steps) != max(val_steps):
+        return unknown('验证曲线的轮次不连续或有重复，无法换算回训练轮次')
+    train_last = max(train_steps)
+    interval = max(1, round(train_last / max(val_steps)))
+    if train_last // interval != max(val_steps):
+        return unknown('验证每 ' + str(interval) + ' 轮一次，与训练记录到的第 ' + str(train_last) + ' 轮对不上，无法换算回训练轮次')
+    if isinstance(train_last_epoch, int) and train_last < train_last_epoch:
+        return unknown('曲线只到第 ' + str(train_last) + ' 轮，运行记录登记的是 ' + str(train_last_epoch) + ' 轮')
+    finite = [(int(item.step), float(item.value)) for item in full[tag] if math.isfinite(float(item.value))]
+    if not finite:
+        return unknown(tag + ' 曲线没有有效数值')
+    step, value = min(finite, key=lambda pair: pair[1])
+    return {'metric': tag, 'step': step, 'epoch': step * interval, 'value': round(value, 6), 'interval': interval, 'last_step': train_last}
 
 
 base = os.path.realpath(os.path.join(root, relative))
@@ -81,20 +130,22 @@ try:
 except Exception as error:
     answer({'error': '读取 tensorboard 失败：' + str(error)})
 series = {}
+full = {}
 missing = []
 for tag in tags:
     if tag not in available:
         missing.append(tag)
         continue
     scalars = events.Scalars(tag)
+    full[tag] = scalars
     stride = max(1, len(scalars) // points)
     picked = scalars[::stride]
     series[tag] = {'step': [int(item.step) for item in picked], 'value': [round(float(item.value), 6) for item in picked]}
 if not series:
     answer({'source': 'none', 'reason': '事件文件里没有需要的曲线：' + ', '.join(tags)})
-answer({'source': 'tensorboard', 'series': series, 'missing': missing, 'files': len(files), 'bytes': total, 'mtime': max(os.path.getmtime(path) for path in files)})
+answer({'source': 'tensorboard', 'series': series, 'missing': missing, 'best': pick_best(full, __EPOCHS__), 'files': len(files), 'bytes': total, 'mtime': max(os.path.getmtime(path) for path in files)})
 '''
-""" 执行机侧的只读 curve 脚本：校验路径落在仓库内，再解析 tensorboard 标量并输出一行 JSON。 """
+""" 执行机侧的只读 curve 脚本：校验路径落在仓库内，再解析 tensorboard 标量并输出一行 JSON；best 由完整序列现算，不落库。 """
 
 
 def run_curves(db, params):
@@ -102,12 +153,14 @@ def run_curves(db, params):
 
     阶段 0 只支持 tensorboard 源：没有事件文件时返回 source=none 及原因，由页面提示无逐轮记录，
     不报错。路径先按运行记录反查服务器，再校验前缀与仓库边界；远端脚本会再校验一次。
+    best 由最优权重文件名定目标指标、在抽稀前的完整序列上取最小值现算；训练中的运行不传总轮次，
+    由页面按「当前最优」展示，跑完的运行才要求曲线覆盖到登记轮次，否则只报未知。
     """
     run_id = (params.get('run_id') or [''])[0].strip()
     if not run_id:
         raise ValueError('需要 run_id')
     with read_snapshot(db) as con:
-        row = con.execute('SELECT run_id,server_id,output_dir,status FROM runs WHERE run_id=?', (run_id,)).fetchone()
+        row = con.execute('SELECT run_id,server_id,output_dir,status,epoch_budget FROM runs WHERE run_id=?', (run_id,)).fetchone()
     if row is None:
         raise ValueError('运行记录不存在：' + run_id)
     server = SERVERS.get(row['server_id'])
@@ -123,9 +176,12 @@ def run_curves(db, params):
     cached = CURVE_CACHE.get((server.server_id, run_id, relative))
     if cached and now - cached[0] < (60 if row['status'] == 'training_started' else 300):
         return dict(cached[1], cached=True)
+    budget = row['epoch_budget'] if isinstance(row['epoch_budget'], int) and row['status'] != 'training_started' else None
     script = (CURVE_SCRIPT.replace('__ROOT__', ascii(server.repo_root))
               .replace('__RELATIVE__', ascii(relative))
               .replace('__TAGS__', ascii(list(CURVE_TAGS)))
+              .replace('__TARGETS__', ascii(list(CURVE_BEST_TARGETS)))
+              .replace('__EPOCHS__', repr(budget))
               .replace('__LIMIT__', str(CURVE_BYTES))
               .replace('__POINTS__', str(CURVE_POINTS)))
     result = remote_command(WRAPPER, server, shlex.quote(server.python_bin) + ' -', stdin=script, timeout=20)

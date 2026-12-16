@@ -58,10 +58,10 @@ test('实验任务表读出 URL 排序，并在当前列表头显示方向', asy
     const board = {plans:[{plan_id:'plan-a',title:'计划甲',status:'active',task_ids:['task-late'],include_in_comparison:true}],tasks:[early,late],queue:[],servers:[]}
     const {default:Tasks} = await server.ssrLoadModule('/src/Tasks.vue')
     const html = await renderToString(createSSRApp(Tasks,{board,initialQuery:{sort:'updated',dir:'desc'}}))
-    // 降序时较晚的任务在前，当前排序列带方向箭头，其余表头不显示箭头。
+    // 降序时较晚的任务在前，合并列按列名显示箭头，其余表头不显示箭头。
     assert.ok(html.indexOf('较晚任务') < html.indexOf('较早任务'))
-    assert.match(html,/class="sort on"[^>]*>更新/)
-    assert.equal((html.match(/class="sort"/g) || []).length, 6)
+    assert.match(html,/class="sort on"[^>]*>时间/)
+    assert.equal((html.match(/class="sort"/g) || []).length, 4)
   } finally {
     await server.close()
   }

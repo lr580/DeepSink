@@ -19,7 +19,7 @@ test('计划、任务与进行中任务三张表都按列数铺满拖拽条', as
     const {default:Tasks} = await server.ssrLoadModule('/src/Tasks.vue')
     const {default:Queue} = await server.ssrLoadModule('/src/Queue.vue')
     assert.equal(grips(await renderToString(createSSRApp(Plans,{board}))), 6)
-    assert.equal(grips(await renderToString(createSSRApp(Tasks,{board}))), 13)
+    assert.equal(grips(await renderToString(createSSRApp(Tasks,{board}))), 9)
     const active = [{task_id:'task-a',run_id:'run-a',name:'任务甲',key:'task-a',server_id:'old',status:'training_started',pids:[],gpus:[]}]
     const waiting = [{task_id:'task-b',name:'任务乙',key:'task-b',server_id:'old',status:'queued_after',recorded_at:'2026-12-12T05:17:20Z'}]
     const manual = [{task_id:'task-a',name:'任务甲',allowed_server_ids:['old'],gpu_ids:null,min_free_mib:16000}]

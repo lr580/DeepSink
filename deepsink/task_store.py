@@ -38,7 +38,7 @@ SCHEMA = (
        output_dir TEXT, log_path TEXT, resumed_from TEXT REFERENCES runs, status TEXT NOT NULL, source_phase TEXT,
        updated_at TEXT NOT NULL, config_path TEXT, result_path TEXT, audit_path TEXT, epoch INTEGER,
        metrics TEXT, audit_meta TEXT, epoch_budget INTEGER, input_len INTEGER, output_len INTEGER,
-       config_sha256 TEXT, definition_digest TEXT, started_at TEXT)''',
+       config_sha256 TEXT, definition_digest TEXT, started_at TEXT, finished_at TEXT)''',
     'CREATE INDEX task_filter ON tasks(dataset,seed,model)',
     'CREATE INDEX run_task ON runs(task_id)',
     'CREATE INDEX run_output ON runs(server_id,output_dir)',
@@ -93,6 +93,9 @@ def connect(db, write=False):
             if not any(row['name'] == 'started_at' for row in con.execute('PRAGMA table_info(runs)')):
                 # 只加列，不重建表；历史运行保持缺失，等重扫状态文件再补。
                 con.execute('ALTER TABLE runs ADD COLUMN started_at TEXT')
+            if not any(row['name'] == 'finished_at' for row in con.execute('PRAGMA table_info(runs)')):
+                # 只加列，不重建表；历史运行的收尾时刻等重扫状态文件或审计后补，展示层先退回看板记录时间。
+                con.execute('ALTER TABLE runs ADD COLUMN finished_at TEXT')
         yield con
         if refresh:
             refresh = bool(con.total_changes or con.execute('PRAGMA schema_version').fetchone()[0] != schema_version)
@@ -163,7 +166,7 @@ def encode(value):
 
 def upgrade_result_schema(con):
     """为旧任务库增加结果及来源摘要列，历史内容恢复由导入器在同一事务内完成。"""
-    for table, columns in (('tasks', ('definition_digest TEXT', 'config_sha256 TEXT')), ('runs', ('definition_digest TEXT', 'config_sha256 TEXT', 'metrics TEXT', 'audit_meta TEXT', 'epoch_budget INTEGER', 'input_len INTEGER', 'output_len INTEGER'))):
+    for table, columns in (('tasks', ('definition_digest TEXT', 'config_sha256 TEXT')), ('runs', ('definition_digest TEXT', 'config_sha256 TEXT', 'metrics TEXT', 'audit_meta TEXT', 'epoch_budget INTEGER', 'input_len INTEGER', 'output_len INTEGER', 'finished_at TEXT'))):
         existing = {row['name'] for row in con.execute(f'PRAGMA table_info({table})')}
         for column in columns:
             if column.split()[0] not in existing:

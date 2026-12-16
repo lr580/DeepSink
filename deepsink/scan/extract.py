@@ -49,9 +49,8 @@ def state_epoch(state):
     return epoch if type(epoch) is int and epoch >= 0 else None
 
 
-def state_started_at(state):
-    """只采用状态原件中的开始时间：带时区换算成 UTC，无时区标记原样保留，无法解析视为缺失。"""
-    value = state.get('started_at')
+def state_time(value):
+    """状态原件中的时间：带时区换算成 UTC，无时区标记原样保留，无法解析视为缺失。"""
     if not isinstance(value, str):
         return None
     try:
@@ -59,6 +58,29 @@ def state_started_at(state):
     except ValueError:
         return None
     return stamp.astimezone(timezone.utc).isoformat(timespec='microseconds') if stamp.tzinfo else value
+
+
+def state_started_at(state):
+    """只采用状态原件中的开始时间，缺失或无法解析视为没有登记。"""
+    return state_time(state.get('started_at'))
+
+
+STOPPED_PHASES = frozenset({'completed', 'failed', 'paused', 'preflight_revised', 'blocked_cache', 'blocked_stage'})
+""" 状态文件里已经停下、不再变化的阶段；只有这些阶段的时间才能当作收尾时刻。 """
+
+
+def state_finished_at(state):
+    """收尾时刻只取已停下阶段的状态文件更新时间；训练、排队等阶段仍会变化，不当作收尾。"""
+    phase = state.get('phase') or state.get('state')
+    if phase not in STOPPED_PHASES:
+        return None
+    return state_time(state.get('updated_at') or state.get('time'))
+
+
+def finished_at_of(audit_meta, state):
+    """优先取原审计记录的完成时间，其次取状态文件的收尾更新时间；都没有时留空，由展示层退回看板记录时间。"""
+    value = (audit_meta or {}).get('finished_at')
+    return value if isinstance(value, str) and value else state_finished_at(state)
 
 
 def declared_model(values):
@@ -244,12 +266,13 @@ def extract(report, documents, bindings=None):
         config = first_path(output, 'config') if output else None
         config_meta = documents.get(config, {})
         status = BoardStatus.from_evidence(phase, has_metrics=bool(metric), audit_passed=bool(audit and audit['values'].get('passed') is True))
+        audit_meta = audit_metadata(audit)
         task.runs.append(RunRef(stable('run', row), FileLocation(**row['location']),
             run_tag=row['values'].get('run_tag') or row['values'].get('tag'),
             output_dir=output['location']['path'] if output else None, log_path=log if has_log else None,
             resumed_from=stable('run', entries[previous[i]]) if i in previous else None,
-            status=status, source_phase=phase, epoch=state_epoch(state), started_at=state_started_at(state), config_path=paths.get(config),
-            metrics=metric_values(metrics.get(metric)), audit_meta=audit_metadata(audit), definition_digest=definition(row),
+            status=status, source_phase=phase, epoch=state_epoch(state), started_at=state_started_at(state), finished_at=finished_at_of(audit_meta, state), config_path=paths.get(config),
+            metrics=metric_values(metrics.get(metric)), audit_meta=audit_meta, definition_digest=definition(row),
             epoch_budget=output_values.get('epochs', row['values'].get('epochs')),
             input_len=output_values.get('input_len', config_meta.get('input_len')),
             output_len=output_values.get('output_len', config_meta.get('output_len')),
@@ -297,11 +320,12 @@ def extract(report, documents, bindings=None):
         metric = row['field_sources'].get('metrics', {}).get('path')
         config_meta = documents.get(first_path(row, 'config'), {})
         phase = state.get('phase') or state.get('state')
+        audit_meta = audit_metadata(audit)
         task.runs.append(RunRef(identity('run', loc), loc, output_dir=loc.path,
-            log_path=log, epoch=state_epoch(state), started_at=state_started_at(state),
+            log_path=log, epoch=state_epoch(state), started_at=state_started_at(state), finished_at=finished_at_of(audit_meta, state),
             status=BoardStatus.from_evidence(phase, has_metrics=bool(metric), audit_passed=audit.get('values', {}).get('passed') is True), source_phase=phase,
             config_path=paths.get(first_path(row, 'config')), result_path=paths.get(metric),
-            metrics=metric_values(metrics.get(metric)), audit_meta=audit_metadata(audit), epoch_budget=values.get('epochs'),
+            metrics=metric_values(metrics.get(metric)), audit_meta=audit_meta, epoch_budget=values.get('epochs'),
             input_len=values.get('input_len', config_meta.get('input_len')),
             output_len=values.get('output_len', config_meta.get('output_len')),
             config_sha256=sources.get(first_path(row, 'config'), {}).get('sha256'),

@@ -196,6 +196,8 @@ class RunRef:
     """ 运行状态文件记载的训练轮次；缺少可靠数值时为空。 """
     started_at: Optional[str] = None
     """ 运行状态文件记载的开始时间；带时区时换算成 UTC ISO 字符串，原值缺时区标记则原样保留，缺失或无法解析时为空。 """
+    finished_at: Optional[str] = None
+    """ 运行日志登记的真实收尾时刻：优先取原审计的完成时间，其次取已停下阶段的状态文件更新时间；缺失时为空，展示层再退回看板记录时间。 """
     config_path: Optional[str] = None
     """ 执行机仓库中的实际配置相对路径，未知时为空。 """
     result_path: Optional[str] = None

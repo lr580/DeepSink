@@ -15,6 +15,9 @@ export const hosts = {new:'新服务器', old:'旧服务器'}
 let statusLabels = {}
 export const setStatusLabels = value => { statusLabels = value || {} }
 export const statusName = s => s ? (statusLabels[s] || s) : '未知'
+// 状态下拉按显示文案合并：completed 与 audit_passed 都显示「已完成」，同一文案只留一个选项，选中后组内任一状态都算命中。
+export const statusOptions = values => [...new Set(values.filter(Boolean).map(statusName))].sort((a,b)=>a.localeCompare(b,'zh',{numeric:true}))
+export const statusMatch = (value,label) => !label || (!!value && statusName(value) === label)
 // 蓝色仅由现场确认的进程使用，入库状态本身不能证明进程仍在运行。
 export const statusTone = s => ['active','completed','audit_passed','metrics_available'].includes(s) ? 'green' : ['failed','output_ambiguous','paused'].includes(s) ? 'amber' : ''
 export const dateTime = s => s ? new Date(s).toLocaleString('zh-CN', {hour12:false}) : '—'
@@ -38,9 +41,9 @@ export function clockTime(s) {
 }
 // 排序与耗时都按时间戳比较；无法解析时返回 null，让该行沉底。
 export const timeValue = s => { const stamp = Date.parse(s || ''); return Number.isFinite(stamp) ? stamp : null }
-// 结束时间只取运行自身最后一次变化时间，且仅限已经停下的状态；排队、训练中的运行没有结束时间，不拿采样时间补。
+// 结束时间优先取运行日志登记的真实收尾时刻（审计完成时间或已停下阶段的状态更新时间），日志里没有时退回看板最近记录时间；仅限已经停下的状态。
 const stoppedStatuses = ['completed','failed','paused','metrics_available','audit_passed','blocked_cache','blocked_stage']
-export const runEnd = run => stoppedStatuses.includes(run?.status) ? run.updated_at || '' : ''
+export const runEnd = run => stoppedStatuses.includes(run?.status) ? run.finished_at || run.audit_meta?.finished_at || run.updated_at || '' : ''
 // 耗时按开始到结束的差值展示：超过一天写「x 天 x 时」，不足一天写「x 时 x 分」，更短时保留分秒；任一端缺失就不写。
 export function durationText(start, end) {
   const from = timeValue(start), to = timeValue(end)

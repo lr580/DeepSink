@@ -51,9 +51,15 @@ export function tipPosition(anchor, box, view, margin = MARGIN, gap = GAP) {
   return { left: Math.round(left), top: Math.round(top) }
 }
 
+// 提示内容可以是函数：悬停时才按锚点实际溢出和附加证据决定文本，避免对已直接可见的信息重复弹提示。
+function resolve(text, el) {
+  return (typeof text === 'function' ? text(el) : text) || ''
+}
+
 function render() {
   if (!active) return
-  const { el, text } = active
+  const { el } = active
+  const text = resolve(active.text, el)
   if (!el.isConnected || !text) return hide()
   const node = ensureLayer()
   // 弹窗用 showModal 进入顶层，挂在 body 的气泡会被遮住，因此气泡跟随锚点所在的对话框。

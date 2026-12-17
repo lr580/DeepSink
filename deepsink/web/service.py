@@ -230,7 +230,7 @@ def board_data(db):
         task['execution_ready'] = task['task_id'] in control['specs']
         task['prepared_server_ids'] = list(control['specs'].get(task['task_id'], {}).get('targets', {}))
         task['controller_handoff'] = task['task_id'] in control['handoffs']
-    return dict(tasks=tasks, plans=plans, queue=[t['task_id'] for t in queue], servers=servers, logins=server_logins(), status_labels=STATUS_LABELS, dispatches=control['dispatches'])
+    return dict(tasks=tasks, plans=plans, queue=[t['task_id'] for t in queue], servers=servers, logins=server_logins(), server_rules=server_rules(), status_labels=STATUS_LABELS, dispatches=control['dispatches'])
 
 
 def server_logins():
@@ -244,6 +244,11 @@ def server_logins():
         user, _, host = destination.partition('@')
         logins[identity] = dict(user=user, host=host, port=port)
     return logins
+
+
+def server_rules():
+    """ 逐服给出调度与执行硬约束：预留空闲卡数和执行入口；数值来自本机连接配置，页面不再写死。 """
+    return {identity: dict(reserved_idle_gpus=server.reserved_idle_gpus, python_bin=server.python_bin, repo_root=server.repo_root) for identity, server in SERVERS.items()}
 
 
 def task_ids(data):

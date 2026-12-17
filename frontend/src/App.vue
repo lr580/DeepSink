@@ -1,6 +1,6 @@
 <script setup>
 import {computed,onMounted,onUnmounted,reactive,ref} from 'vue'
-import {Activity,ArrowRight,ArrowUp,ArrowDown,ChartNoAxesCombined,Check,ChevronRight,CircleDot,CircleHelp,Database,FolderOpen,GitBranch,LayoutDashboard,Layers3,ListOrdered,Menu,Network,PanelLeft,RefreshCw,Server,Settings2,Trash2,UploadCloud,Workflow,X} from 'lucide-vue-next'
+import {Activity,ArrowRight,ArrowUp,ArrowDown,ChartNoAxesCombined,Check,ChevronRight,CircleDot,CircleHelp,FolderOpen,GitBranch,LayoutDashboard,Layers3,ListOrdered,Menu,Network,PanelLeft,RefreshCw,Server,Settings2,Trash2,Workflow,X} from 'lucide-vue-next'
 import Tasks from './Tasks.vue'
 import Plans from './Plans.vue'
 import Results from './Results.vue'
@@ -15,7 +15,7 @@ import Help from './Help.vue'
 import Tag from './Tag.vue'
 import Coverage from './Coverage.vue'
 import PlanStart from './PlanStart.vue'
-import {activeTasks,api,hosts,dateTime,isWaiting,latest,queueSummary,setStatusLabels,statusName} from './shared'
+import {activeTasks,api,dateTime,isWaiting,latest,queueSummary,setStatusLabels} from './shared'
 import {tip} from './tip'
 const vTip=tip
 const nav=[['overview','工作台',LayoutDashboard],['servers','服务器',Server],['queue','进行中任务',ListOrdered],['plans','实验计划',FolderOpen],['tasks','实验任务',Layers3],['results','实验结果',ChartNoAxesCombined],['help','帮助',CircleHelp]]
@@ -37,7 +37,6 @@ const runs=computed(()=>board.value.tasks.flatMap(t=>t.runs))
 const metricsRuns=computed(()=>runs.value.filter(r=>r.metrics).length)
 const badge=computed(()=>({servers:board.value.servers.length,tasks:board.value.tasks.length,plans:board.value.plans.length,results:metricsRuns.value,queue:queueCount.value}))
 const pageTitle=computed(()=>view.value==='doc'?'资料文档':nav.find(n=>n[0]===view.value)[1])
-const scanInfo=id=>({at:board.value.servers.find(s=>s.server_id===id)?.last_scan_finished_at||'',receipt:sync.value.servers[id]})
 const stats=computed(()=>[{label:'实验任务',value:board.value.tasks.length,foot:'共 '+runs.value.length+' 条运行记录',icon:Layers3,view:'tasks',color:'teal'},{label:'实验计划',value:board.value.plans.length,foot:'其中 '+activePlans.value.length+' 份进行中',icon:FolderOpen,view:'plans',color:'blue'},{label:'实验结果',value:metricsRuns.value,foot:runs.value.length?metricsRuns.value+' / '+runs.value.length+' 条运行 · 覆盖 '+Math.round(metricsRuns.value/runs.value.length*100)+'%':'暂无运行记录',pct:runs.value.length?Math.round(metricsRuns.value/runs.value.length*100):0,total:runs.value.length,icon:ChartNoAxesCombined,view:'results',color:'violet'},{label:'进行中任务',value:queueCount.value,foot:counts.value.running+' 项执行中 · '+counts.value.waiting+' 项排队',icon:ListOrdered,view:'queue',color:'amber'}])
 function route(){const hash=location.hash.slice(1);const [path,search]=hash.split('?');const doc=path.startsWith('doc/')?decodeURI(path.slice(4)):'';docPath.value=doc;query.value=Object.fromEntries(new URLSearchParams(search||''));view.value=doc?'doc':nav.some(n=>n[0]===path)?path:'overview';menu.value=false;dialog.value=null}
 function go(to,params){const search=new URLSearchParams(Object.entries(params||{}).filter(([,v])=>v!==''&&v!=null)).toString();view.value=to;location.hash=to+(search?'?'+search:'');menu.value=false;dialog.value=null}
@@ -51,7 +50,7 @@ async function refresh(){if(loading.value)return;loading.value=true;error.value=
 async function saved(){dialog.value=null;try{await readBoard();message.value='已保存'}catch(e){error.value=e.message}}
 async function change(data){if(queueBusy.value)return;queueBusy.value=true;try{await api('queue',data);await readBoard()}catch(e){error.value=e.message}finally{queueBusy.value=false}}
 function move(i,dir){const a=queue.value[dir<0?i:i+1].task_id,b=queue.value[dir<0?i-1:i].task_id;change({action:'move',task_ids:[a],before:b})}
-async function poll(){const previous=sync.value.running;sync.value=await api('sync');if(previous&&!sync.value.running){await readBoard();message.value='实验记录同步结束，请查看各服回执'}}
+async function poll(){const previous=sync.value.running;sync.value=await api('sync');if(previous&&!sync.value.running){await readBoard();message.value='实验记录同步结束，回执见「进行中任务」的同步按钮下方'}}
 async function startSync(){try{await api('sync',{});await poll()}catch(e){error.value=e.message}}
 async function control(action){if(queueBusy.value)return;queueBusy.value=true;try{const result=await api('controller',{action});if(action==='preview')controllerPreview.value=result;await readBoard()}catch(e){error.value=e.message}finally{queueBusy.value=false}}
 let timer,monitor
@@ -70,9 +69,9 @@ onUnmounted(()=>{clearInterval(timer);clearInterval(monitor);window.removeEventL
 </template><Tasks v-else-if="view==='tasks'" :board="board" :initial-plan="initialPlan" :initial-query="query" @open-task="task" @open-plan="plan" @enqueue="enqueue" @navigate="go"/>
 <Plans v-else-if="view==='plans'" :board="board" :initial-query="query" @open="plan" @create="plan('')" @filter-tasks="filterTasks" @navigate="go"/>
 <Results v-else-if="view==='results'" :board="board" :revision="revision" :initial-query="query" @open-task="task" @open-plan="plan" @navigate="go"/>
-<Queue v-else-if="view==='queue'" :active="active" :waiting="waiting" :queue="queue" :live="live" :busy="queueBusy" :syncing="sync.running" :controller="controller" :preview="controllerPreview" :dispatches="board.dispatches||[]" @open-task="task" @change="change" @move="move" @remove="id=>change({action:'remove',task_ids:[id]})" @sync="startSync" @control="control"/>
+<Queue v-else-if="view==='queue'" :active="active" :waiting="waiting" :queue="queue" :live="live" :busy="queueBusy" :syncing="sync.running" :sync="sync" :servers="board.servers||[]" :controller="controller" :preview="controllerPreview" :dispatches="board.dispatches||[]" @open-task="task" @change="change" @move="move" @remove="id=>change({action:'remove',task_ids:[id]})" @sync="startSync" @control="control" @navigate="go"/>
 <Help v-else-if="view==='help'" :anchor="query.anchor"/>
 <DocView v-else-if="view==='doc'" :path="docPath"/>
-<template v-else><Monitor :live="live" :logins="board.logins" full @open-task="task"/><div class="section-title"><h2><Database/>实验记录同步</h2><button @click="startSync" :disabled="sync.running" v-tip="'扫描服务器上的 logs/checkpoints 并写入本地库，耗时较长'"><UploadCloud/>{{sync.running?'正在同步':'同步实验记录'}}</button></div><div class="sync-row" v-for="(label,id) in hosts"><b>{{label}}</b><span>最近入库 {{scanInfo(id).at?dateTime(scanInfo(id).at):'尚未入库'}}</span><span v-if="scanInfo(id).receipt?.error" class="error">同步失败：{{scanInfo(id).receipt.error}}</span><span v-else-if="scanInfo(id).receipt?.skipped">未导入：{{scanInfo(id).receipt.skipped}}</span><span v-else-if="scanInfo(id).receipt">已导入 <button class="link" v-tip="'打开实验任务页，查看'+label+'的累计任务；回执数字仅统计本次扫描'" @click="go('tasks',{server:id})">{{scanInfo(id).receipt.tasks??'—'}} 个任务</button> · <button class="link" v-tip="'打开实验结果页的运行记录，只看'+label+'上的运行'" @click="go('results',{server:id,scope:'runs'})">{{scanInfo(id).receipt.runs??'—'}} 条运行</button> · <button class="link" v-tip="'打开实验任务页，筛出状态为归属待核对的记录；同步回执统计的是本次扫描中需要人工核对的来源条数，两者口径不同'" @click="go('tasks',{status:statusName('output_ambiguous')})">{{scanInfo(id).receipt.review??0}} 条待核对</button></span><span v-else>本次会话尚未同步</span></div></template>
+<template v-else><Monitor :live="live" :logins="board.logins" :rules="board.server_rules||{}" :servers="board.servers||[]" full @open-task="task"/></template>
 </main></div></div>
 <Modal v-if="dialog" :key="dialog.type+dialog.id" :title="{task:'任务详情',plan:dialog.id?'计划详情':'新建计划',queue:'队列设置'}[dialog.type]" @close="dialog=null"><TaskDetail v-if="dialog.type==='task'&&byId[dialog.id]" :task="byId[dialog.id]" :plans="board.plans" :run-id="dialog.runId" :live="live" :servers="board.servers" @open-plan="plan" @enqueue="enqueue" @compare="id=>go('results',{mode:'plan',plan:id,horizon:'-1'})"/><PlanDetail v-if="dialog.type==='plan'" :plan="board.plans.find(p=>p.plan_id===dialog.id)" :tasks="board.tasks" :servers="board.servers" :live="live" @saved="saved" @filter-tasks="filterTasks" @open-task="task" @compare="id=>go('results',{mode:'plan',plan:id,horizon:'-1'})"/><QueueForm v-if="dialog.type==='queue'" :tasks="board.tasks" :id="dialog.id" @saved="saved"/></Modal></template>

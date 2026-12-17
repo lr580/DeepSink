@@ -24,11 +24,11 @@
 
 1. 参照 [servers.example.json](../config/servers.example.json) 填写 `.local/servers.json`。缺少本机配置时程序读取示例地址。
    - `new` 和 `old` 是看板的服务器编号。每台的 `ssh_target` 写成 `用户@主机:端口`，`repo_root` 填远端实验仓库根目录，`python_bin` 填远端 Python 解释器绝对路径。
-   - `reserved_idle_gpus` 表示启动后要保留的空闲卡数，示例中新服为 2、旧服为 0。[字段定义](../deepsink/models.py) · [配置读取](../deepsink/servers.py)
+   - `reserved_idle_gpus` 表示单卡任务启动后要保留的空闲卡数，示例按机器给出不同张数；实际值以本机配置为准，页面在「服务器」顶部展示。[字段定义](../deepsink/models.py) · [配置读取](../deepsink/servers.py)
 2. 在 Windows 上准备 Git Bash 和可用的 Windows OpenSSH 登录配置。用 Git Bash 执行 `./scripts/windows_sysu_ssh.sh --server old 'hostname'`，核对返回的机器名。
    - [SSH 包装器](../scripts/windows_sysu_ssh.sh)默认连接 `new`，`--legacy` 等同于 `--server old`。手工调用时用本机 `python` 读取配置，可用 `BOARD_PYTHON_BIN` 改指。扫描器会传入自身的解释器路径。
    - 在 BasicTS 工作区中，主仓的同名脚本转发到 DeepSink。远端扫描通过 `python3` 传送临时代码，再用 `python_bin` 生成报告。
-3. 改完配置后重启 Web 服务。进「服务器」看现场采样，点「同步实验记录」导入任务与运行。各机分别返回入库时间和回执。[网页操作](board_help.md#刷新与同步)
+3. 改完配置后重启 Web 服务。进「服务器」看现场采样和每台的执行约束，到「进行中任务」点「同步实验记录」导入任务与运行。各机分别返回入库时间和回执。[网页操作](board_help.md#刷新与同步)
 
 ## 刷新任务库
 

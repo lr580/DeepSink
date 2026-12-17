@@ -4,11 +4,11 @@ import {Activity,ArrowUp,ArrowDown,ListOrdered,Trash2} from 'lucide-vue-next'
 import Tag from './Tag.vue'
 import ControllerReady from './ControllerReady.vue'
 import {tip} from './tip'
-import {cacheProgressText,cacheStageText,hosts} from './shared'
+import {cacheProgressText,cacheStageText,dateTime,hosts,statusName} from './shared'
 import {useColumnResize} from './useColumnResize'
 const vTip=tip
-const props=defineProps({active:Array,waiting:Array,queue:Array,live:Object,busy:Boolean,syncing:Boolean,controller:Object,preview:Object,dispatches:Array})
-const emit=defineEmits(['openTask','move','remove','sync','change','control'])
+const props=defineProps({active:Array,waiting:Array,queue:Array,live:Object,busy:Boolean,syncing:Boolean,sync:Object,servers:Array,controller:Object,preview:Object,dispatches:Array})
+const emit=defineEmits(['openTask','move','remove','sync','change','control','navigate'])
 const known=Object.keys(hosts)
 const clock=value=>value?new Date(value).toLocaleTimeString('zh-CN',{hour12:false}):'—'
 // 日志时间戳是服务器本地时间，直接取时分秒展示，不做时区换算。
@@ -31,6 +31,9 @@ const groups=(items,of)=>{const list=known.map(id=>({id,label:hosts[id],items:it
 const activeGroups=computed(()=>groups(props.active,t=>t.server_id))
 const waitingGroups=computed(()=>groups(props.waiting||[],t=>t.server_id))
 const queueGroups=computed(()=>{const list=groups(props.queue,t=>t.allowed_server_ids?.length===1?t.allowed_server_ids[0]:'unspecified');return list.map(g=>g.id==='unspecified'?{...g,label:'待分配服务器'}:g)})
+// 同步回执贴在同步按钮下方逐服展示：最近入库来自本地库，导入数与失败原因来自本次会话的回执。
+const receipts=computed(()=>Object.keys(hosts).map(id=>({id,label:hosts[id],at:props.servers?.find(s=>s.server_id===id)?.last_scan_finished_at||'',receipt:props.sync?.servers?.[id]})))
+const receiptRows=computed(()=>props.syncing?receipts.value:receipts.value.filter(row=>row.receipt))
 const dispatchFor=t=>(props.dispatches||[]).find(d=>d.task_id===t.task_id&&['claimed','running','uncertain'].includes(d.state))
 const report=computed(()=>props.preview||props.controller?.latest?.preview)
 // controller 状态标签沿用现有状态色：运行中为绿色，正在停止为琥珀色，未运行为默认灰。
@@ -69,6 +72,7 @@ const {colWidths:queueWidths,style:queueStyle,startResize:startQueueResize}=useC
 </script>
 <template>
 <div class="section-title"><h2><Activity/>活跃实验 <span class="count">{{active.length}}</span></h2><button :disabled="syncing" v-tip="'扫描服务器上的 logs/checkpoints 并写入本地库，耗时较长'" @click="$emit('sync')">{{syncing?'正在同步':'同步实验记录'}}</button></div>
+<div v-if="receiptRows.length" class="sync-receipts"><p v-for="row in receiptRows" :key="row.id"><b>{{row.label}}</b><span>最近入库 {{row.at?dateTime(row.at):'尚未入库'}}</span><span v-if="row.receipt?.error" class="error">同步失败：{{row.receipt.error}}</span><span v-else-if="row.receipt?.skipped">未导入：{{row.receipt.skipped}}</span><span v-else-if="row.receipt">已导入 <button class="link" v-tip="'打开实验任务页，查看'+row.label+'的累计任务；回执数字仅统计本次扫描'" @click="$emit('navigate','tasks',{server:row.id})">{{row.receipt.tasks??'—'}} 个任务</button> · <button class="link" v-tip="'打开实验结果页的运行记录，只看'+row.label+'上的运行'" @click="$emit('navigate','results',{server:row.id,scope:'runs'})">{{row.receipt.runs??'—'}} 条运行</button> · <button class="link" v-tip="'打开实验任务页，筛出状态为归属待核对的记录；同步回执统计的是本次扫描中需要人工核对的来源条数，两者口径不同'" @click="$emit('navigate','tasks',{status:statusName('output_ambiguous')})">{{row.receipt.review??0}} 条待核对</button></span><span v-else>同步中，完成后回执在这里显示</span></p></div>
 <div v-if="active.length" class="groups"><section v-for="g in activeGroups" :key="g.id" class="group"><div class="group-head"><b>{{g.label}}</b><span class="count">{{g.items.length}}</span></div><div v-if="g.items.length" class="table-wrap"><table :style="activeStyle" @pointerdown="startActiveResize"><colgroup v-if="activeWidths"><col v-for="(width,i) in activeWidths" :key="i" :style="{width:width+'px'}"></colgroup><thead><tr><th>任务<span class="col-grip"></span></th><th>状态<span class="col-grip"></span></th><th>轮次<span class="col-grip"></span></th><th>开始时间<span class="col-grip"></span></th><th>更新时间<span class="col-grip"></span></th><th>GPU / PID<span class="col-grip"></span></th></tr></thead><tbody><tr v-for="t in g.items" :key="t.key"><td><button v-if="t.task_id" class="link" v-tip="'打开任务详情'" @click="$emit('openTask',t.task_id,t.run_id)">{{t.name}}</button><b v-else>{{t.name}}</b><small v-if="etaText(t)" v-tip="'按最近 3 轮平均耗时 × 剩余轮次估算，不足 3 轮时用已有轮次'">{{etaText(t)}}</small></td><td><Tag :value="t.status" :confirmed="t.confirmed" :hint="stateTip(t)+' 点击查看状态说明。'"/><small v-if="t.stale">现场采样失败</small></td><td class="nowrap"><template v-if="t.cache_progress">{{cacheProgressText(t.cache_progress)}}<small v-if="cacheStageText(t.cache_progress)" v-tip="'剩余时间取自当前进程日志的进度显示，仅涵盖当前数据划分'">{{cacheStageText(t.cache_progress)}}</small></template><template v-else>{{t.epoch??'—'}} / {{t.epoch_budget??'—'}}</template><small v-if="epochSpeed(t)" v-tip="'取训练日志最近 3 轮的平均耗时，不足 3 轮时用已有轮次'">{{epochSpeed(t)}}</small></td><td class="nowrap">{{stamp(t.started_at)}}<small v-if="ago(t.started_at)">{{ago(t.started_at)}}</small></td><td class="nowrap">{{stamp(t.sampled_at)}}<small v-if="t.confirmed&&t.epoch_finished_at" v-tip="'取训练日志最近一条训练结果行的时间，即上一轮训练结束（服务器本地时间）'">上轮完成于 {{logClock(t.epoch_finished_at)}}</small></td><td class="nowrap gpu-cell" v-tip="gpuTip(t)">{{gpuText(t)}}<small v-if="t.pids.length">PID {{t.pids.join(', ')}}</small></td></tr></tbody></table></div><p v-else class="empty-inline">该服务器暂无活跃实验</p></section></div>
 <p v-else class="empty-inline"><Activity/>当前采样暂无活跃实验</p>
 <section class="group controller-card"><div class="group-head"><b v-tip="'本机管理唯一队列；新旧服务器仅执行 worker。允许双服的任务在派发时确定服务器与 GPU，同机配对按执行定义约束。'">本机调度器</b><span class="tag" :class="controllerTone" v-tip="controllerTip"><i></i>{{controllerText}}</span><div class="toolbar controller-actions"><button :disabled="busy||controller?.stopping" v-tip="'暂停后续新增派发，本轮核对结束后释放本机锁；已启动的训练继续执行'" @click="$emit('control',controller?.running?'stop':'start')">{{controller?.running?'停止新增派发':'启动自动派发'}}</button><button :disabled="busy" v-tip="'只读检查每项任务的执行入口、前置依赖、同机配对和双服当前空闲卡；每次点击都重新现场采样，不认领也不派发'" @click="$emit('control','preview')">预览可执行任务</button></div></div>

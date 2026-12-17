@@ -5,7 +5,7 @@ import ProcessList from './ProcessList.vue'
 import {tip} from './tip'
 import {hosts,dateTime} from './shared'
 const vTip=tip
-const props=defineProps({live:Object, full:Boolean, logins:Object})
+const props=defineProps({live:Object, full:Boolean, logins:Object, rules:Object, servers:Array})
 defineEmits(['openTask'])
 const copied=reactive({})
 const login=id=>props.logins?.[id]
@@ -15,6 +15,10 @@ async function copy(id){const text=loginCmd(id);if(!text)return;try{if(navigator
 const gib=mib=>typeof mib==='number'?(mib/1024).toFixed(1)+' GiB':'—'
 const gb=b=>typeof b==='number'?(b/1e9).toFixed(1)+' GB':'—'
 const minutesAgo=v=>{const m=Math.max(0,Math.round((Date.now()-Date.parse(v))/60000));return m<1?'刚刚统计':m+' 分钟前统计'}
+// 最近入库时间来自本地库的服务器行，服务重启后仍可查。
+const scanAt=id=>props.servers?.find(s=>s.server_id===id)?.last_scan_finished_at||''
+// 预留卡数按本机连接配置取值，悬停说明也随配置变化，不写死台数。
+const reserveTip=n=>n?'启动单卡任务后仍保留 '+n+' 张空闲卡，只空 '+n+' 张时继续等待':'不保留空闲卡，有空卡且达到显存门槛即可派发'
 const repoText=r=>typeof r.bytes==='number'?'仓库占用 '+gb(r.bytes):(r.error?'仓库占用 不可用':'仓库占用 统计中')
 const repoNote=r=>repoText(r)+(r.measured_at?' · '+minutesAgo(r.measured_at):(r.error?'':' · 统计中'))
 const modelLabel=name=>{const hit=name?name.match(/\b(\d{3,5})\b/):null;return hit?hit[1]:(name||'GPU 节点')}
@@ -43,6 +47,7 @@ const freeCount=s=>freeGpu(s).length
 <div class="section-title"><h2><Server/>服务器</h2></div>
 <div class="servers"><article v-for="(s,id) in live" :key="id" class="server-item">
 <div class="server-head"><span class="device"><Cpu/></span><div class="server-title"><strong>{{hosts[id]}}</strong><span class="server-model" v-tip="s.gpus?.[0]?.name || ''">· {{modelLabel(s.gpus?.[0]?.name)}}</span></div><div v-if="full&&login(id)" class="login-cmd"><code v-tip="loginCmd(id)">{{loginCmd(id)}}</code><button :class="copied[id]" aria-label="复制 SSH 登录命令" v-tip="'复制完整登录命令：ssh -p 端口 用户名@主机'" @click="copy(id)">{{copied[id]==='ok'?'已复制':copied[id]==='fail'?'复制失败':'复制'}}</button></div><span class="tag" :class="s.error?'amber':s.sampled_at?'green':''" v-tip="s.sampled_at&&!s.error&&s.gpus?.length?'本次现场采样成功；括号内为没有进程占用、未被持锁的卡数，与卡内标为空闲的行一致':''"><i></i>{{s.loading?'采样中':s.error?'采样失败':s.sampled_at?(s.gpus?.length?'已采样（'+freeCount(s)+' 空闲）':'已采样'):'待采样'}}</span></div>
+<div v-if="full&&rules?.[id]" class="server-rules"><span v-tip="reserveTip(rules[id].reserved_idle_gpus)">预留空闲卡：{{rules[id].reserved_idle_gpus?rules[id].reserved_idle_gpus+' 张':'不预留'}}</span><span v-tip="'执行机扫描、手动实验和训练使用的 Python 解释器'">解释器 <code>{{rules[id].python_bin}}</code></span><span v-tip="'执行机 BasicTS 训练仓库的根目录'">仓库 <code>{{rules[id].repo_root}}</code></span><span>最近入库 {{scanAt(id)?dateTime(scanAt(id)):'尚未入库'}}</span></div>
 <div v-if="s.error" class="fail"><AlertCircle/><div><b>服务器连接失败</b><small>{{s.sampled_at?'本次未取得现场数据，下方为 '+dateTime(s.sampled_at)+' 的上次成功采样结果':'本次未取得任何现场数据，展开错误详情查看原因'}}</small></div></div>
 <div v-if="s.memory" class="mem" :title="'可用 '+gib(s.memory.available_mib)"><MemoryStick/><span>内存</span><meter :value="s.memory.used_mib" :max="s.memory.total_mib" :style="{'--fill':fill(ratio(s.memory.used_mib,s.memory.total_mib))}"></meter><b>{{gib(s.memory.used_mib)}}</b><small>/ {{gib(s.memory.total_mib)}}</small></div>
 <div v-if="full&&s.disk" class="mem" :title="'可用 '+gb(s.disk.free_bytes)"><HardDrive/><span>磁盘</span><meter :value="s.disk.total_bytes-s.disk.free_bytes" :max="s.disk.total_bytes" :style="{'--fill':fill(ratio(s.disk.total_bytes-s.disk.free_bytes,s.disk.total_bytes))}"></meter><b>{{gb(s.disk.total_bytes-s.disk.free_bytes)}}</b><small>/ {{gb(s.disk.total_bytes)}}</small><small v-if="s.repo_size" class="repo-note" v-tip="'用 du 统计仓库占用，结果缓存 10 分钟，不是实时值；统计超时会沿用上次数值'">{{repoNote(s.repo_size)}}</small></div>

@@ -53,6 +53,9 @@ const bestText=computed(()=>{const b=best.value;if(!b)return '';if(b.reason||!Nu
 const bestTip=computed(()=>{const b=best.value;if(!b)return '';if(b.reason||!Number.isInteger(b.epoch))return '不猜轮次：'+b.reason;const rule='按运行目录里的最优权重文件确定目标指标 '+b.metric+'，取该曲线最小的一轮'+(b.interval>1?'；验证每 '+b.interval+' 轮一次，已换算回训练轮次':'')
   return props.run?.status==='training_started'?rule+'；运行仍在训练，这只是截至第 '+(b.last_step??b.epoch)+' 轮的当前最优，不是终局结果':rule+'；测试指标就是这一轮权重的评估结果'})
 const lastStep=computed(()=>{const data=state.value.data;const steps=order.flatMap(t=>data?.series?.[t]?.step||[]);return steps.length?Math.max(...steps):null})
+// 竖线旁的「第 N 轮」标签：靠右时改成右对齐并向左让位，避免压到右侧曲线端点与轴标签。
+const bestLabel=computed(()=>bestStep.value===null?'':(props.run?.status==='training_started'?'当前最优 第 '+best.value.epoch+' 轮':'第 '+best.value.epoch+' 轮'))
+const markerRight=computed(()=>{const p=plot.value;return !!p&&p.sx(bestStep.value)>p.L+(p.W-p.L-p.R)/2})
 const missing=computed(()=>state.value.data?.missing||[])
 const single=computed(()=>(plot.value?.series||[]).filter(s=>s.single))
 </script>
@@ -69,6 +72,7 @@ const single=computed(()=>(plot.value?.series||[]).filter(s=>s.single))
 <g class="axis"><text v-for="(v,i) in plot?plot.yTicks:[]" :key="'yt'+i" :x="plot.L-8" :y="plot.sy(v)+4" text-anchor="end">{{fmt(v)}}</text><text v-for="(v,i) in plot?plot.xTicks:[]" :key="'xt'+i" :x="plot.sx(v)" :y="plot.H-plot.B+18" text-anchor="middle">{{Math.round(v)}}</text><text :x="plot.W-plot.R" :y="plot.H-6" text-anchor="end" class="axis-name">epoch</text></g>
 <polyline v-for="s in plot?plot.series.filter(s=>!s.single):[]" :key="s.tag" fill="none" :stroke="s.color" stroke-width="2" stroke-linejoin="round" :stroke-dasharray="s.dashed?'5 3':null" :points="s.points.map(p=>p[0].toFixed(1)+','+p[1].toFixed(1)).join(' ')"/>
 <line v-if="plot&&bestStep!==null" class="best-line" :x1="plot.sx(bestStep)" :x2="plot.sx(bestStep)" :y1="plot.T" :y2="plot.H-plot.B"><title>{{bestTip}}</title></line>
+<text v-if="plot&&bestLabel" class="best-label" :x="plot.sx(bestStep)+(markerRight?-7:7)" :y="plot.T+12" :text-anchor="markerRight?'end':'start'">{{bestLabel}}<title>{{bestTip}}</title></text>
 <circle v-for="s in plot?plot.series.filter(s=>s.single):[]" :key="'dot-'+s.tag" :cx="s.points[0][0]" :cy="s.points[0][1]" r="3.5" :fill="s.color"/>
 </svg>
 <p class="curves-single" v-if="single.length">测试只在最优轮评估一次（TEST.INTERVAL 大于训练轮数）{{bestStep!==null?'，点画在第 '+best.value.epoch+' 轮':''}}：{{single.map(s=>s.name+' '+fmt(s.last)+(s.percent?'%':'')).join('、')}}</p>
@@ -105,6 +109,7 @@ const single=computed(()=>(plot.value?.series||[]).filter(s=>s.single))
 .curves-chart{display:block;width:100%;height:auto;margin-top:7.5px}
 .curves-chart .grid line{stroke:#eceff0;stroke-width:1}
 .curves-chart .best-line{stroke:#7b8f86;stroke-width:1.2;stroke-dasharray:4 3}
+.curves-chart .best-label{fill:#526b62;font-size:11.5px;paint-order:stroke;stroke:#fff;stroke-width:3px;stroke-linejoin:round}
 .curves-chart .axis text{fill:#68777e;font-size:12px}
 .curves-chart .axis .axis-name{fill:#8a979d}
 </style>

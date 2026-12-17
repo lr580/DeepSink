@@ -21,6 +21,10 @@ const vTip=tip
 const nav=[['overview','工作台',LayoutDashboard],['servers','服务器',Server],['queue','进行中任务',ListOrdered],['plans','实验计划',FolderOpen],['tasks','实验任务',Layers3],['results','实验结果',ChartNoAxesCombined],['help','帮助',CircleHelp]]
 const board=ref({tasks:[],plans:[],queue:[],servers:[]})
 const view=ref('overview'),menu=ref(false),loading=ref(false),revision=ref(0),error=ref(''),message=ref(''),initialPlan=ref(''),updated=ref(''),auto=ref(false),queueBusy=ref(false),docPath=ref(''),query=ref({})
+// 宽屏导航可收起：默认展开，折叠状态记在浏览器本机，刷新和切换页面后保持；读写失败（如隐私模式）时按展开处理。
+const navKey='deepsink.nav.collapsed',navCollapsed=ref(storedNav())
+function storedNav(){try{return localStorage.getItem(navKey)==='1'}catch{return false}}
+function toggleNav(){navCollapsed.value=!navCollapsed.value;try{localStorage.setItem(navKey,navCollapsed.value?'1':'0')}catch{}}
 const live=reactive({new:{},old:{}}),sync=ref({running:false,servers:{}}),dialog=ref(null)
 const boardReady=ref(false)
 const sampling=computed(()=>Object.values(live).some(s=>s.loading))
@@ -57,8 +61,8 @@ let timer,monitor
 onMounted(()=>{route();window.addEventListener('hashchange',route);refresh();poll().catch(e=>error.value=e.message);timer=setInterval(()=>{if(auto.value&&!document.hidden)refresh()},30000);monitor=setInterval(()=>{if(sync.value.running)poll().catch(e=>error.value=e.message)},2000)})
 onUnmounted(()=>{clearInterval(timer);clearInterval(monitor);window.removeEventListener('hashchange',route)})
 </script>
-<template><div class="shell"><aside :class="{open:menu}"><div class="brand"><span class="brand-mark"><Workflow/></span><strong>BasicTS<small>实验看板</small></strong></div><div class="nav-label">工作空间</div><nav><a v-for="[id,label,icon] in nav" :href="'#'+id" :class="{selected:view===id}" @click="menu=false;initialPlan=''"><component :is="icon"/>{{label}}<span v-if="badge[id]">{{badge[id]}}</span></a></nav></aside>
-<div v-if="menu" class="backdrop" @click="menu=false"></div><div class="workspace"><header class="top"><button class="icon hamburger" title="导航" @click="menu=!menu"><Menu/></button><Network/><span>BasicTS</span><ChevronRight/><b>{{pageTitle}}</b><span class="top-db"><small v-if="updated">最近刷新 {{dateTime(updated)}}</small><label class="switch" v-tip="'每 30 秒刷新一次；页面切到后台时跳过；勾选后不会立刻刷新'"><input type="checkbox" v-model="auto"><span></span>自动刷新</label><button class="primary" :disabled="loading" v-tip="'重读本地任务库，并给两台服务器各做一次 SSH 现场采样；不会扫描日志与权重，新任务入库请用「同步实验记录」'" @click="refresh"><RefreshCw :class="{spin:loading}"/>{{loading?'刷新中':'刷新'}}</button></span></header>
+<template><div class="shell" :class="{'nav-collapsed':navCollapsed}"><aside :class="{open:menu}"><div class="brand"><span class="brand-mark"><Workflow/></span><strong>BasicTS<small>实验看板</small></strong></div><div class="nav-label">工作空间</div><nav><a v-for="[id,label,icon] in nav" :href="'#'+id" :class="{selected:view===id}" @click="menu=false;initialPlan=''"><component :is="icon"/>{{label}}<span v-if="badge[id]">{{badge[id]}}</span></a></nav></aside>
+<div v-if="menu" class="backdrop" @click="menu=false"></div><div class="workspace"><header class="top"><button class="icon hamburger" title="导航" @click="menu=!menu"><Menu/></button><button class="icon nav-toggle" v-tip="navCollapsed?'展开导航，恢复左侧入口':'收起导航，让内容区铺满横向空间'" @click="toggleNav"><PanelLeft/></button><Network/><span>BasicTS</span><ChevronRight/><b>{{pageTitle}}</b><span class="top-db"><small v-if="updated">最近刷新 {{dateTime(updated)}}</small><label class="switch" v-tip="'每 30 秒刷新一次；页面切到后台时跳过；勾选后不会立刻刷新'"><input type="checkbox" v-model="auto"><span></span>自动刷新</label><button class="primary" :disabled="loading" v-tip="'重读本地任务库，并给两台服务器各做一次 SSH 现场采样；不会扫描日志与权重，新任务入库请用「同步实验记录」'" @click="refresh"><RefreshCw :class="{spin:loading}"/>{{loading?'刷新中':'刷新'}}</button></span></header>
 <main>
 <div class="notice" v-if="error||message" role="status">{{error||message}}<button class="icon" title="关闭提示" @click="error='';message=''"><X/></button></div>
 <div class="load-state" v-if="!boardReady&&!error" role="status"><RefreshCw class="spin"/><div><b>正在读取本机看板数据</b><small>读取计划、任务与运行记录；读完后再连接服务器采样</small></div></div>

@@ -39,3 +39,6 @@ dialog{padding:0;width:min(1200px,95vw);max-height:88vh;border:1px solid #cbd7d9
 .filters select.compare-range{max-width:none;min-width:9.5em}
 /* 列宽拖拽（各表共用）：表头右缘留一条透明窄条贴在列边界上，悬停时变成横向拖拽光标；拖动期间整页保持该光标并禁止选中文字。 */
 .table-wrap th{position:relative}.col-grip{position:absolute;top:0;right:0;z-index:2;width:9px;height:100%;cursor:col-resize;touch-action:none}.col-grip:hover{background:#b9d8cd}body.col-resizing,body.col-resizing *{cursor:col-resize;user-select:none}
+/* 宽屏导航收起：侧栏整块隐藏且内容区左外边距归零，面板与表格跟着铺满可用宽度；窄屏仍由汉堡按钮弹出浮层，收起按钮只在宽屏出现。 */
+@media(min-width:1111px){.shell.nav-collapsed aside{display:none}.shell.nav-collapsed .workspace{margin-left:0}}
+@media(max-width:1110px){.nav-toggle{display:none!important}}

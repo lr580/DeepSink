@@ -1,6 +1,6 @@
 <script setup>
 import {computed,reactive} from 'vue'
-import {Server,Cpu,Activity,Radio,MemoryStick,HardDrive,AlertCircle} from 'lucide-vue-next'
+import {Server,Cpu,Radio,MemoryStick,HardDrive,AlertCircle} from 'lucide-vue-next'
 import ProcessList from './ProcessList.vue'
 import {tip} from './tip'
 import {hosts,dateTime} from './shared'
@@ -31,17 +31,13 @@ const hostRank=id=>{const keys=Object.keys(props.live);const index=keys.indexOf(
 const gpuKey=p=>p.gpus?.length?Math.min(...p.gpus):99
 const procName=p=>p.name||p.proc||p.comm||p.entry||'未知进程'
 const rows=computed(()=>Object.entries(props.live).flatMap(([host,s])=>(s.processes||[]).map(p=>({...p,host,stale:!!s.error}))))
-const training=computed(()=>sorted(rows.value.filter(p=>p.training)))
 const other=computed(()=>[...rows.value.filter(p=>!p.training)].sort((a,b)=>hostRank(a.host)-hostRank(b.host)||gpuKey(a)-gpuKey(b)||a.pid-b.pid))
-// 采样列只在取值不止一种时保留；全部来自同一次采样时该列没有信息量。
-const sampleKinds=computed(()=>[...new Set(training.value.map(p=>p.stale?'上次成功采样':'本次采样'))])
 const byHost=computed(()=>Object.fromEntries(Object.entries(props.live).map(([host,s])=>[host,{list:sorted(s.processes||[]),stale:!!s.error}])))
 const gpuProcs=(id,g)=>byHost.value[id].list.filter(p=>p.gpus?.includes(g))
 const gpuUsers=(id,g)=>[...new Set(gpuProcs(id,g).map(p=>p.user||'未知'))]
 // 用户名已经在卡头直接列出，只有被省略号截断时才补全文。
 const usersHint=(el,id,g)=>el.scrollWidth>el.clientWidth+1?gpuUsers(id,g).join('、'):''
 const looseProcs=id=>byHost.value[id].list.filter(p=>!p.gpus?.length)
-const incomplete=computed(()=>Object.values(props.live).some(s=>s.error||!s.sampled_at))
 const freeGpu=s=>(s.gpus||[]).filter(g=>!g.busy&&!g.locked)
 const freeCount=s=>freeGpu(s).length
 </script>
@@ -58,8 +54,5 @@ const freeCount=s=>freeGpu(s).length
 <details v-if="s.error" class="warn"><summary>错误详情</summary><pre>{{s.error}}</pre></details>
 <footer v-if="!s.sampled_at"><Radio :size="13"/>{{s.loading?'正在连接服务器':'暂无现场数据'}}</footer></article></div>
 <slot/>
-<div class="section-title"><h2><Activity/>运行中的训练任务</h2><span class="count">{{training.length}}</span></div>
-<div v-if="training.length" class="table-wrap"><table><thead><tr><th>任务 / 配置</th><th>服务器</th><th>GPU</th><th>PID</th><th v-if="sampleKinds.length>1">采样</th></tr></thead><tbody><tr v-for="p in training" :key="p.host+p.pid"><td><button v-if="p.task_id" class="link" v-tip="'点击查看任务详情'" @click="$emit('openTask',p.task_id)">{{p.name}}</button><b v-else>{{p.config||p.entry}}</b><small>{{p.log_path||p.entry}}</small></td><td class="nowrap">{{hosts[p.host]}}</td><td class="nowrap">{{p.gpus.join(', ')||'—'}}</td><td class="nowrap">{{p.pid}}</td><td v-if="sampleKinds.length>1" class="nowrap">{{p.stale?'上次成功采样':'本次采样'}}</td></tr></tbody></table></div>
-<p v-else class="empty-inline"><Activity/>{{incomplete?'当前采样尚未覆盖全部服务器':'两台服务器均未检测到 BasicTS 训练进程'}}</p>
 <details v-if="other.length&&!full" class="other"><summary>其他 GPU 计算进程（{{other.length}}）</summary><p v-for="p in other" :key="p.host+p.pid">{{hosts[p.host]}} · GPU {{p.gpus.join(', ')||'—'}} · PID {{p.pid}} · 用户名 {{p.user||'—'}} · 进程名 {{procName(p)}}{{p.stale?' · 上次采样':''}}</p></details>
 </template>

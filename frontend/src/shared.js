@@ -142,6 +142,8 @@ export function activeTasks(board, live) {
       const key = host + ':' + (proc.task_id || proc.pid)
       const row = rows.get(key) || {...run, key, task_id:proc.task_id, run_id:proc.run_id, name:proc.name || proc.config || proc.proc || proc.entry, server_id:host, recorded_at:scanned, pids:[], gpus:[]}
       row.started_at = proc.started_at || row.started_at || ''
+      // 进程的日志路径直接来自现场采样，库内旧运行没有记录时也能展示。
+      row.log_path = proc.log_path || row.log_path || ''
       // 归属无法唯一确定时只保留进程事实，不继承任何运行状态与轮次。
       row.status = proc.ambiguous ? 'output_ambiguous' : proc.phase || 'training_started'
       row.cache_progress = !proc.ambiguous && row.status === 'cache_preparing' ? proc.cache_progress : null

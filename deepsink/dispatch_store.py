@@ -9,6 +9,8 @@ from .servers import SERVERS
 from .task_store import connect, encode
 
 SCHEMA = (
+    'CREATE TABLE IF NOT EXISTS failure_reviews(review_id INTEGER PRIMARY KEY AUTOINCREMENT, run_id TEXT NOT NULL REFERENCES runs, disposition TEXT NOT NULL, note TEXT NOT NULL, updated_at TEXT NOT NULL)',
+    'CREATE INDEX IF NOT EXISTS failure_review_run ON failure_reviews(run_id,review_id)',
     'CREATE TABLE IF NOT EXISTS execution_specs(task_id TEXT PRIMARY KEY REFERENCES tasks, spec TEXT NOT NULL, updated_at TEXT NOT NULL)',
     'CREATE TABLE IF NOT EXISTS worker_handoffs(task_id TEXT PRIMARY KEY REFERENCES tasks, run_id TEXT NOT NULL REFERENCES runs, receipt TEXT NOT NULL, updated_at TEXT NOT NULL)',
     "CREATE TABLE IF NOT EXISTS dispatches(token TEXT PRIMARY KEY, task_id TEXT NOT NULL REFERENCES tasks, server_id TEXT NOT NULL, gpu INTEGER NOT NULL, state TEXT NOT NULL, request TEXT NOT NULL, receipt TEXT, error TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL)",

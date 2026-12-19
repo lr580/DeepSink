@@ -17,6 +17,7 @@ from ..baselines import baseline_selection, extend_results
 from ..comparison import export_custom, load_comparison, load_custom, merged_view, plan_coverage
 from ..comparison_layout import comparison_view, plan_rules
 from ..dispatch_store import control_data
+from ..failures import failure_reviews, failure_rows
 from ..models import STATUS_LABELS, Plan
 from ..plan_store import change_links, create_plan, edit_plan, select_plans
 from ..queue import edit_queue, list_queue
@@ -230,7 +231,8 @@ def board_data(db):
         task['execution_ready'] = task['task_id'] in control['specs']
         task['prepared_server_ids'] = list(control['specs'].get(task['task_id'], {}).get('targets', {}))
         task['controller_handoff'] = task['task_id'] in control['handoffs']
-    return dict(tasks=tasks, plans=plans, queue=[t['task_id'] for t in queue], servers=servers, logins=server_logins(), server_rules=server_rules(), status_labels=STATUS_LABELS, dispatches=control['dispatches'])
+    failures = failure_rows(tasks, control['dispatches'], failure_reviews(db))
+    return dict(tasks=tasks, plans=plans, queue=[t['task_id'] for t in queue], servers=servers, logins=server_logins(), server_rules=server_rules(), status_labels=STATUS_LABELS, dispatches=control['dispatches'], failures=failures)
 
 
 def server_logins():

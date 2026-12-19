@@ -37,11 +37,12 @@ const active=computed(()=>stages.value.filter(t=>!isWaiting(t)))
 const waiting=computed(()=>stages.value.filter(isWaiting))
 const counts=computed(()=>queueSummary(stages.value,board.value.queue))
 const queueCount=computed(()=>counts.value.total)
+const failureCount=computed(()=>(board.value.failures||[]).filter(row=>row.pending).length)
 const runs=computed(()=>board.value.tasks.flatMap(t=>t.runs))
 const metricsRuns=computed(()=>runs.value.filter(r=>r.metrics).length)
-const badge=computed(()=>({servers:board.value.servers.length,tasks:board.value.tasks.length,plans:board.value.plans.length,results:metricsRuns.value,queue:queueCount.value}))
+const badge=computed(()=>({servers:board.value.servers.length,tasks:board.value.tasks.length,plans:board.value.plans.length,results:metricsRuns.value,queue:queueCount.value+failureCount.value}))
 const pageTitle=computed(()=>view.value==='doc'?'资料文档':nav.find(n=>n[0]===view.value)[1])
-const stats=computed(()=>[{label:'实验任务',value:board.value.tasks.length,foot:'共 '+runs.value.length+' 条运行记录',icon:Layers3,view:'tasks',color:'teal'},{label:'实验计划',value:board.value.plans.length,foot:'其中 '+activePlans.value.length+' 份进行中',icon:FolderOpen,view:'plans',color:'blue'},{label:'实验结果',value:metricsRuns.value,foot:runs.value.length?metricsRuns.value+' / '+runs.value.length+' 条运行 · 覆盖 '+Math.round(metricsRuns.value/runs.value.length*100)+'%':'暂无运行记录',pct:runs.value.length?Math.round(metricsRuns.value/runs.value.length*100):0,total:runs.value.length,icon:ChartNoAxesCombined,view:'results',color:'violet'},{label:'进行中任务',value:queueCount.value,foot:counts.value.running+' 项执行中 · '+counts.value.waiting+' 项排队',icon:ListOrdered,view:'queue',color:'amber'}])
+const stats=computed(()=>[{label:'实验任务',value:board.value.tasks.length,foot:'共 '+runs.value.length+' 条运行记录',icon:Layers3,view:'tasks',color:'teal'},{label:'实验计划',value:board.value.plans.length,foot:'其中 '+activePlans.value.length+' 份进行中',icon:FolderOpen,view:'plans',color:'blue'},{label:'实验结果',value:metricsRuns.value,foot:runs.value.length?metricsRuns.value+' / '+runs.value.length+' 条运行 · 覆盖 '+Math.round(metricsRuns.value/runs.value.length*100)+'%':'暂无运行记录',pct:runs.value.length?Math.round(metricsRuns.value/runs.value.length*100):0,total:runs.value.length,icon:ChartNoAxesCombined,view:'results',color:'violet'},{label:'进行中任务',value:queueCount.value+failureCount.value,foot:counts.value.running+' 项执行中 · '+counts.value.waiting+' 项排队 · '+failureCount.value+' 项失败待处理',icon:ListOrdered,view:'queue',color:'amber'}])
 function route(){const hash=location.hash.slice(1);const [path,search]=hash.split('?');const doc=path.startsWith('doc/')?decodeURI(path.slice(4)):'';docPath.value=doc;query.value=Object.fromEntries(new URLSearchParams(search||''));view.value=doc?'doc':nav.some(n=>n[0]===path)?path:'overview';menu.value=false;dialog.value=null}
 function go(to,params){const search=new URLSearchParams(Object.entries(params||{}).filter(([,v])=>v!==''&&v!=null)).toString();view.value=to;location.hash=to+(search?'?'+search:'');menu.value=false;dialog.value=null}
 function task(id,runId){dialog.value={type:'task',id,runId}}
@@ -52,6 +53,7 @@ async function readBoard(){const [data,state]=await Promise.all([api('board'),ap
 async function sample(id){live[id].loading=true;try{const data=await api('live/'+id);live[id]={...data,loading:false}}catch(e){live[id]={...live[id],loading:false,error:e.message}}}
 async function refresh(){if(loading.value)return;loading.value=true;error.value='';try{await Promise.all([readBoard(),sample('new'),sample('old')])}catch(e){error.value=e.message}finally{loading.value=false}}
 async function saved(){dialog.value=null;try{await readBoard();message.value='已保存'}catch(e){error.value=e.message}}
+async function reviewFailure(data){if(queueBusy.value)return;queueBusy.value=true;try{await api('failures/review',data);await readBoard();message.value='已保存失败处理记录'}catch(e){error.value=e.message}finally{queueBusy.value=false}}
 async function change(data){if(queueBusy.value)return;queueBusy.value=true;try{await api('queue',data);await readBoard()}catch(e){error.value=e.message}finally{queueBusy.value=false}}
 function move(i,dir){const a=queue.value[dir<0?i:i+1].task_id,b=queue.value[dir<0?i-1:i].task_id;change({action:'move',task_ids:[a],before:b})}
 async function poll(){const previous=sync.value.running;sync.value=await api('sync');if(previous&&!sync.value.running){await readBoard();message.value='实验记录同步结束，回执见「进行中任务」的同步按钮下方'}}
@@ -73,7 +75,7 @@ onUnmounted(()=>{clearInterval(timer);clearInterval(monitor);window.removeEventL
 </template><Tasks v-else-if="view==='tasks'" :board="board" :initial-plan="initialPlan" :initial-query="query" @open-task="task" @open-plan="plan" @enqueue="enqueue" @navigate="go"/>
 <Plans v-else-if="view==='plans'" :board="board" :initial-query="query" @open="plan" @create="plan('')" @filter-tasks="filterTasks" @navigate="go"/>
 <Results v-else-if="view==='results'" :board="board" :revision="revision" :initial-query="query" @open-task="task" @open-plan="plan" @navigate="go"/>
-<Queue v-else-if="view==='queue'" :active="active" :waiting="waiting" :queue="queue" :live="live" :busy="queueBusy" :syncing="sync.running" :sync="sync" :servers="board.servers||[]" :controller="controller" :preview="controllerPreview" :dispatches="board.dispatches||[]" @open-task="task" @change="change" @move="move" @remove="id=>change({action:'remove',task_ids:[id]})" @sync="startSync" @control="control" @navigate="go"/>
+<Queue v-else-if="view==='queue'" :active="active" :waiting="waiting" :queue="queue" :live="live" :busy="queueBusy" :syncing="sync.running" :sync="sync" :servers="board.servers||[]" :controller="controller" :preview="controllerPreview" :dispatches="board.dispatches||[]" :failures="board.failures||[]" @review-failure="reviewFailure" @open-task="task" @change="change" @move="move" @remove="id=>change({action:'remove',task_ids:[id]})" @sync="startSync" @control="control" @navigate="go"/>
 <Help v-else-if="view==='help'" :anchor="query.anchor"/>
 <DocView v-else-if="view==='doc'" :path="docPath"/>
 <template v-else><Monitor :live="live" :logins="board.logins" :rules="board.server_rules||{}" :servers="board.servers||[]" full @open-task="task"/></template>

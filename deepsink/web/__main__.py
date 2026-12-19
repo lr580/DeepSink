@@ -12,6 +12,7 @@ from urllib.parse import parse_qs, unquote, urlsplit
 
 from .. import DEFAULT_DB, config
 from ..controller import Controller, dispatch_preview
+from ..failures import review_failure
 from ..servers import SERVERS
 from .service import Sync, baseline_set, board_data, comparison_data, export_download, live_server, queue_change, run_curves, save_plan
 
@@ -124,6 +125,8 @@ class Handler(SimpleHTTPRequestHandler):
                 raise ValueError('需要 JSON 对象')
             if self.path == '/api/queue':
                 queue_change(self.server.db, data)
+            elif self.path == '/api/failures/review':
+                review_failure(self.server.db, data)
             elif self.path in ('/api/plans/create', '/api/plans/update', '/api/plans/delete'):
                 save_plan(self.server.db, self.path.rsplit('/', 1)[1], data)
             elif self.path == '/api/sync':

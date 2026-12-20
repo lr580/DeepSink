@@ -56,7 +56,7 @@ async function saved(){dialog.value=null;try{await readBoard();message.value='�
 async function reviewFailure(data){if(queueBusy.value)return;queueBusy.value=true;try{await api('failures/review',data);await readBoard();message.value='已保存失败处理记录'}catch(e){error.value=e.message}finally{queueBusy.value=false}}
 async function change(data){if(queueBusy.value)return;queueBusy.value=true;try{await api('queue',data);await readBoard()}catch(e){error.value=e.message}finally{queueBusy.value=false}}
 function move(i,dir){const a=queue.value[dir<0?i:i+1].task_id,b=queue.value[dir<0?i-1:i].task_id;change({action:'move',task_ids:[a],before:b})}
-async function poll(){const previous=sync.value.running;sync.value=await api('sync');if(previous&&!sync.value.running){await readBoard();message.value='实验记录同步结束，回执见「进行中任务」的同步按钮下方'}}
+async function poll(){const previous=sync.value.running;sync.value=await api('sync');if(previous&&!sync.value.running){await readBoard();message.value='实验记录同步结束，回执见「进行中任务」页面底部'}}
 async function startSync(){try{await api('sync',{});await poll()}catch(e){error.value=e.message}}
 async function control(action){if(queueBusy.value)return;queueBusy.value=true;try{const result=await api('controller',{action});if(action==='preview')controllerPreview.value=result;await readBoard()}catch(e){error.value=e.message}finally{queueBusy.value=false}}
 let timer,monitor

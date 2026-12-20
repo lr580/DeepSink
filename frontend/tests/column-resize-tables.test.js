@@ -24,8 +24,8 @@ test('计划、任务与进行中任务三张表都按列数铺满拖拽条', as
     const waiting = [{task_id:'task-b',name:'任务乙',key:'task-b',server_id:'old',status:'queued_after',recorded_at:'2026-12-12T05:17:20Z'}]
     const manual = [{task_id:'task-a',name:'任务甲',allowed_server_ids:['old'],gpu_ids:null,min_free_mib:16000}]
     const queue = await renderToString(createSSRApp(Queue,{active,waiting,queue:manual,live:{}}))
-    // 活跃 6 列、等待 4 列、手工待调度 7 列，三张表各自按自己的列数铺拖拽条。
-    assert.equal(grips(queue), 17)
+    // 活跃 6 列和合并后的待开始 5 列分别保留拖拽条；已在训练的任务不重复显示。
+    assert.equal(grips(queue), 11)
   } finally {
     await server.close()
   }

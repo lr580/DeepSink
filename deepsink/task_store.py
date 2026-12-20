@@ -77,6 +77,8 @@ def connect(db, write=False):
             from .dispatch_store import SCHEMA as DISPATCH_SCHEMA
             for statement in DISPATCH_SCHEMA:
                 con.execute(statement)
+            if not any(row['name'] == 'retry_task_id' for row in con.execute('PRAGMA table_info(failure_reviews)')):
+                con.execute('ALTER TABLE failure_reviews ADD COLUMN retry_task_id TEXT REFERENCES tasks')
             if any(row['name'] == 'metrics' for row in con.execute('PRAGMA table_info(runs)')):
                 merge_source_columns(con)
             for statement in PLAN_SCHEMA:

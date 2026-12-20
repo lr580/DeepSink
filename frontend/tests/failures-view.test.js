@@ -19,7 +19,8 @@ test('失败运行在队列为空时仍可见，已处理失败默认归入历�
     assert.match(html,/记录处理/)
     assert.match(html,/共 2 条/)
     assert.doesNotMatch(html,/已处理历史任务/)
-    assert.match(html,/准备独立运行后才能重新派发/)
+    assert.match(html,/<button[^>]*aria-pressed="false"[^>]*>显示已处理和历史失败/)
+    assert.doesNotMatch(html,/<p class="failure-help"/)
     const {default:Tasks}=await server.ssrLoadModule('/src/Tasks.vue')
     const {setStatusLabels}=await server.ssrLoadModule('/src/shared.js')
     setStatusLabels({failed:'失败',output_ambiguous:'归属待核对'})
@@ -32,5 +33,14 @@ test('失败运行在队列为空时仍可见，已处理失败默认归入历�
     const detail=await renderToString(createSSRApp(TaskDetail,{task,plans:[],servers:[],live:{}}))
     assert.match(detail,/失败与处理记录/)
     assert.match(detail,/收到 SIGTERM/)
+    const linkedFailure={...failure,superseded:true,pending:false,retry_task_id:'retry',retry_task_name:'独立重跑实验',retry_run_id:'retry-run',disposition_label:'已接续，重跑中'}
+    const linkedTask={...task,runs:[{...task.runs[0],failure:linkedFailure}]}
+    const linkedDetail=await renderToString(createSSRApp(TaskDetail,{task:linkedTask,plans:[],servers:[],live:{}}))
+    assert.match(linkedDetail,/已接续，重跑中/)
+    assert.match(linkedDetail,/独立重跑实验/)
+    assert.doesNotMatch(linkedDetail,/已有后续运行/)
+    const linkedList=await renderToString(createSSRApp(Failures,{failures:[linkedFailure]}))
+    assert.match(linkedList,/当前没有待处理的失败运行/)
+    assert.doesNotMatch(linkedList,/独立重跑实验/)
   }finally{await server.close()}
 })

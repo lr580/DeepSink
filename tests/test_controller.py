@@ -6,7 +6,7 @@ import unittest
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from deepsink.controller import Controller, adopt_waiting, claim, dispatch_preview, record_receipt, tick
 from deepsink.dispatch_store import control_data, save_spec
@@ -167,6 +167,38 @@ class ControllerTests(unittest.TestCase):
             self.assertFalse(controller.publish(True))
         self.assertTrue(controller.publish(True))
         self.assertIsNone(controller.publish_error)
+
+    def test_status_omits_frozen_definitions_without_changing_dispatch_preview(self):
+        self.prepare()
+        report = self.preview()
+        controller = Controller(self.db)
+        controller.latest = dict(preview=report, reconciled=[], dispatched=None)
+        self.assertTrue(controller.publish(True))
+        saved = json.loads(controller.state_path.read_text(encoding='utf-8'))['latest']['preview']
+        self.assertEqual(saved['sampled_at'], report['sampled_at'])
+        self.assertEqual(saved['tasks'][0]['candidates'], report['tasks'][0]['candidates'])
+        self.assertNotIn('execution_spec', saved['tasks'][0])
+        self.assertIn('execution_spec', report['tasks'][0])
+        self.assertEqual(self.request()['target'], self.target)
+
+    def test_temporary_memory_error_in_status_publication_recovers(self):
+        controller = Controller(self.db)
+        with patch('deepsink.controller.json.dumps', side_effect=MemoryError()):
+            self.assertFalse(controller.publish(True))
+        self.assertEqual(controller.publish_error, 'MemoryError')
+        self.assertTrue(controller.publish(True))
+        self.assertIsNone(controller.publish_error)
+
+    def test_controller_releases_lease_even_when_final_status_cannot_be_published(self):
+        controller = Controller(self.db)
+        controller.lease = Mock()
+        controller.stop_event.set()
+        lease = controller.lease
+        with patch.object(controller, 'publish', side_effect=RuntimeError('unavailable')):
+            with self.assertRaises(RuntimeError):
+                controller.run()
+        lease.close.assert_called_once()
+        self.assertIsNone(controller.lease)
 
     def test_scan_of_dispatched_manifest_keeps_original_task_and_one_run(self):
         self.prepare()

@@ -20,6 +20,14 @@ ACTIVE = ('claimed', 'running', 'uncertain')
 SUCCESS = ('completed', 'audit_passed')
 
 
+def status_snapshot(result):
+    """状态仅保留候选与等待原因，完整冻结定义仍从控制库读取，避免每轮重复序列化全部文件摘要。"""
+    if not result or 'preview' not in result:
+        return result
+    report = result['preview']
+    return dict(result, preview=dict(report, tasks=[{key: value for key, value in row.items() if key != 'execution_spec'} for row in report['tasks']]))
+
+
 def worker_call(server_id, action, payload):
     """经本机 SSH 包装器传输独立 worker；远端不导入 board 或读取控制库。"""
     server = SERVERS[server_id]
@@ -247,7 +255,7 @@ class Controller:
                     break
                 self.publish(True)
                 try:
-                    self.latest = tick(self.db)
+                    self.latest = status_snapshot(tick(self.db))
                     self.error = None
                 except Exception as exc:
                     self.error = str(exc)
@@ -255,10 +263,12 @@ class Controller:
                 if self.pause(self.interval):
                     break
         finally:
-            self.publish(False)
-            if self.lease:
-                self.lease.close()
-                self.lease = None
+            try:
+                self.publish(False)
+            finally:
+                if self.lease:
+                    self.lease.close()
+                    self.lease = None
 
     def pause(self, seconds):
         """等待下一轮时每秒检查停止请求，外部停止不必等满整个轮询间隔。"""
@@ -278,7 +288,7 @@ class Controller:
 
     def publish(self, running):
         """同一台本机的网页与 CLI 共用只读状态文件，不向服务器同步控制状态。"""
-        value = dict(running=running, stopping=self.stop_event.is_set(), latest=self.latest, error=self.error, role='local-controller', pid=os.getpid(), updated_at=now())
+        value = dict(running=running, stopping=self.stop_event.is_set(), latest=status_snapshot(self.latest), error=self.error, role='local-controller', pid=os.getpid(), updated_at=now())
         with self.state_lock:
             temporary = self.state_path.with_suffix('.tmp.' + uuid4().hex)
             try:
@@ -286,9 +296,9 @@ class Controller:
                 os.replace(temporary, self.state_path)
                 self.publish_error = None
                 return True
-            except OSError as exc:
-                # Windows 文件短暂被读取或外部工具占用时，仅跳过状态发布，不停止调度。
-                self.publish_error = str(exc)
+            except (OSError, MemoryError) as exc:
+                # 状态文件占用或临时内存不足时仅跳过发布，不停止调度；下轮重试。
+                self.publish_error = str(exc) or type(exc).__name__
                 return False
             finally:
                 try:

@@ -34,6 +34,20 @@ def attachment_documents(report, attachments):
     return documents
 
 
+def load_attribution_reviews(db):
+    """读取本机人工核对的输出归属，免得重复扫描把同一运行的清单误判为多个候选。"""
+    path = Path(db).parent / 'attribution_reviews.json'
+    if not path.is_file():
+        return {}
+    try:
+        data = json.loads(path.read_text(encoding='utf-8'))
+    except (OSError, ValueError):
+        return {}
+    if not isinstance(data, dict):
+        return {}
+    return {key: item.get('output_dir') for key, item in data.items() if isinstance(key, str) and isinstance(item, dict) and isinstance(item.get('output_dir'), str)}
+
+
 def migrate_evidence(con, snapshots, root):
     """首次导入旧任务库时保留已知结果，用同一来源的采集记录还原执行机路径。"""
     if 'metrics' in {r['name'] for r in con.execute('PRAGMA table_info(runs)')}:
@@ -122,7 +136,7 @@ def renamed_task(con, task, names):
     return None
 
 
-def persist(con, task, sampled, review, bindings, disputed, names):
+def persist(con, task, sampled, review, bindings, disputed, names, confirmed=None):
     """保留先发现的历史输出身份，允许显式核对的接续绑定到已有运行。"""
     tid = task.task_id
     # 本机已派发的 worker 由 token 与执行机精确关联，忽略远端对任务编号的自报。
@@ -204,7 +218,7 @@ def persist(con, task, sampled, review, bindings, disputed, names):
                 raise ValueError('接续关系形成循环')
             con.execute('''UPDATE runs SET result_path=NULL,metrics=NULL,updated_at=MAX(updated_at,?)
                            WHERE run_id=? AND server_id=? AND output_dir=? AND (result_path IS NOT NULL OR metrics IS NOT NULL)''', (sampled, data['resumed_from'], loc['server_id'], run.output_dir))
-        if run.output_dir in disputed:
+        if run.output_dir in disputed and (confirmed or {}).get(run.run_id) != run.output_dir:
             data.update(status=BoardStatus.OUTPUT_AMBIGUOUS.value, result_path=None, metrics=None)
         upsert(con, 'runs', 'run_id', data)
 
@@ -224,6 +238,7 @@ def import_tasks(db, packages, *, root=REPO, preview=False, bindings=None):
         tasks, review = extract(report, documents, bindings)
         snapshots.append((report, tasks, review))
     receipts = []
+    confirmed = load_attribution_reviews(db)
 
     def process(con):
         for report, tasks, review in snapshots:
@@ -242,10 +257,16 @@ def import_tasks(db, packages, *, root=REPO, preview=False, bindings=None):
                 disputed = {item['disputed_output'] for item in review if 'disputed_output' in item}
                 names = {(t.source.path, t.name) for t in tasks}
                 for task in tasks:
-                    persist(con, task, sampled, review, bindings or {}, disputed, names)
+                    persist(con, task, sampled, review, bindings or {}, disputed, names, confirmed)
                 for path in disputed:
-                    con.execute('''UPDATE runs SET result_path=NULL,metrics=NULL,status=?,updated_at=MAX(updated_at,?)
-                                   WHERE server_id=? AND output_dir=? AND (result_path IS NOT NULL OR metrics IS NOT NULL OR status!=?)''', (BoardStatus.OUTPUT_AMBIGUOUS.value, sampled, server, path, BoardStatus.OUTPUT_AMBIGUOUS.value))
+                    sql = '''UPDATE runs SET result_path=NULL,metrics=NULL,status=?,updated_at=MAX(updated_at,?)
+                             WHERE server_id=? AND output_dir=? AND (result_path IS NOT NULL OR metrics IS NOT NULL OR status!=?)'''
+                    params = [BoardStatus.OUTPUT_AMBIGUOUS.value, sampled, server, path, BoardStatus.OUTPUT_AMBIGUOUS.value]
+                    for run_id, confirmed_path in confirmed.items():
+                        if confirmed_path == path:
+                            sql += ' AND NOT (run_id=? AND output_dir=?)'
+                            params.extend((run_id, path))
+                    con.execute(sql, params)
                 con.execute('UPDATE servers SET last_scan_finished_at=? WHERE server_id=? AND last_scan_finished_at IS NOT ?', (sampled, server, sampled))
             receipt = dict(server=server, finished_at=sampled, extracted_tasks=len(tasks), extracted_runs=sum(len(t.runs) for t in tasks), review=review)
             if preview:

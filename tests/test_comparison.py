@@ -104,6 +104,18 @@ class CoverageTests(unittest.TestCase):
         self.assertEqual([(item['covered'], item['tasks']) for item in plan_coverage(tasks, plans, servers=['new'])], [(1, 2), (0, 1), (0, 0), (0, 0)])
         self.assertEqual([item['covered'] for item in plan_coverage(tasks, plans, horizon=3, servers=['new'])], [0, 0, 0, 0])
 
+    def test_audited_coverage_is_separate_and_follows_metric_scope(self):
+        """有指标不等于审计完成，失败或未完成运行的通过标记也不计入。"""
+        tasks = custom_sample()
+        plan = dict(plan_id='p', task_ids=['base', 'half', 'seed42b'])
+        tasks[0]['runs'][0]['audit_meta'] = {}
+        tasks[2]['runs'][0]['status'] = 'training_started'
+        overall = plan_coverage(tasks, [plan])[0]
+        self.assertEqual((overall['covered'], overall['audited'], overall['tasks']), (3, 1, 3))
+        horizon = plan_coverage(tasks, [plan], horizon=3)[0]
+        self.assertEqual((horizon['covered'], horizon['audited']), (2, 0))
+        self.assertEqual(plan_coverage(tasks, [plan], servers=['new'])[0]['audited'], 0)
+
     def test_admission_category_matches_each_reason(self):
         tasks = sample()
         tasks[0]['runs'][0]['metrics']['overall'].pop('RMSE')
@@ -190,7 +202,7 @@ class LibraryIntegrationTests(unittest.TestCase):
         from openpyxl import load_workbook
         from deepsink.web.service import comparison_data
         tasks = sample()
-        tasks.append(dict(task_id='task-three', name='缺指标', model='V3', dataset='SD', seed=42, status='completed', condition='no_smoother', runs=[dict(run_id='run_three', server_id='new', metrics={}, input_len=12, output_len=12, status='completed', audit_meta={'passed': True}, resumed_from=None)]))
+        tasks.append(dict(task_id='task-three', name='缺指标', model='V3', dataset='SD', seed=42, status='completed', condition='no_smoother', runs=[dict(run_id='run_three', server_id='new', metrics={}, input_len=12, output_len=12, epoch_budget=200, status='completed', audit_meta={'passed': True}, resumed_from=None)]))
         plans = [dict(plan_id='A', title='主对比', task_ids=['task-one', 'task-two']), dict(plan_id='B', title='可靠性', task_ids=['task-one', 'task-three'])]
         for horizon in (-1, 3):
             with self.subTest(horizon=horizon):
@@ -739,7 +751,7 @@ class SingleSheetRuleTests(unittest.TestCase):
 def custom_sample():
     """三条同 seed 运行、缺一侧 horizon、同 seed 多条与未知窗口的自选样例。"""
     def task(task_id, seed, run_id, server, metrics=None):
-        return dict(task_id=task_id, name=task_id, model='V3', dataset='SD', seed=seed, status='completed', condition='full', runs=[dict(run_id=run_id, server_id=server, metrics={'overall': {'MAE': 2.0, 'MAPE': 0.1, 'RMSE': 3.0}, 'horizon_3': {'MAE': 1.0, 'MAPE': 0.05, 'RMSE': 2.0}} if metrics is None else metrics, input_len=12, output_len=12, status='completed', audit_meta={'passed': True}, resumed_from=None)])
+        return dict(task_id=task_id, name=task_id, model='V3', dataset='SD', seed=seed, status='completed', condition='full', runs=[dict(run_id=run_id, server_id=server, metrics={'overall': {'MAE': 2.0, 'MAPE': 0.1, 'RMSE': 3.0}, 'horizon_3': {'MAE': 1.0, 'MAPE': 0.05, 'RMSE': 2.0}} if metrics is None else metrics, input_len=12, output_len=12, epoch_budget=200, status='completed', audit_meta={'passed': True}, resumed_from=None)])
     return [task('base', 42, 'run-base', 'old'), task('seed43', 43, 'run-43', 'old'), task('seed42b', 42, 'run-42b', 'new'), task('half', 42, 'run-half', 'old', metrics={'overall': {'MAE': 4.0, 'MAPE': 0.2, 'RMSE': 5.0}}), task('empty', 42, 'run-none', 'old', metrics={}), task('unknown', None, 'run-unknown', 'old')]
 
 
@@ -755,12 +767,39 @@ class CustomComparisonTests(unittest.TestCase):
         self.assertFalse(rows['run-43']['paired'])
         self.assertIn('seed 不一致：候选 43，基准 42', rows['run-43']['pair_reason'])
         self.assertIsNone(rows['run-43']['deltas']['overall'])
-        self.assertTrue(rows['run-42b']['paired'])
-        self.assertTrue(rows['run-42b']['duplicate_seed'])
-        self.assertEqual(rows['run-42b']['deltas']['overall'], {'MAE': 0.0, 'MAPE': 0.0, 'RMSE': 0.0})
+        self.assertFalse(rows['run-42b']['paired'])
+        self.assertIn('执行机 不一致', rows['run-42b']['pair_reason'])
+        self.assertIsNone(rows['run-42b']['deltas']['overall'])
+        self.assertTrue(rows['run-half']['paired'])
+        self.assertEqual(rows['run-half']['deltas']['overall'], {'MAE': 2.0, 'MAPE': 10.0, 'RMSE': 2.0})
         self.assertFalse(rows['run-unknown']['paired'])
         self.assertIn('seed 未知', rows['run-unknown']['pair_reason'])
         self.assertEqual(rows['run-base']['deltas']['overall'], None)
+
+    def test_incompatible_and_unknown_conditions_never_produce_deltas(self):
+        """跨数据集、执行机、窗口、预算或未知元数据保留原值，所有预测步的差值均留空。"""
+        from deepsink.comparison import custom_comparison
+        for key, value, label in [('dataset', 'GLA', '数据集'), ('dataset', None, '数据集'), ('server_id', 'new', '执行机'), ('server_id', None, '执行机'), ('input_len', 6, '输入长度'), ('input_len', 0, '输入长度'), ('output_len', 6, '输出长度'), ('output_len', None, '输出长度'), ('epoch_budget', 100, '训练预算'), ('epoch_budget', None, '训练预算')]:
+            with self.subTest(key=key, value=value):
+                tasks = custom_sample()
+                target = tasks[3] if key == 'dataset' else tasks[3]['runs'][0]
+                target[key] = value
+                row = custom_comparison(tasks, runs=['run-base', 'run-half'])['runs'][1]
+                self.assertFalse(row['paired'])
+                self.assertIn(label, row['pair_reason'])
+                if value is not None or key != 'dataset':
+                    self.assertEqual(row['values']['overall']['MAE'], 4.0)
+                self.assertTrue(all(value is None for value in row['deltas'].values()))
+
+    def test_duplicate_seed_only_counts_compatible_candidates(self):
+        """跨服同 seed 不冒充同条件重复，兼容的重复则各自保留。"""
+        from deepsink.comparison import custom_comparison
+        tasks = custom_sample()
+        first = custom_comparison(tasks, runs=['run-base', 'run-half', 'run-42b'])
+        self.assertFalse(first['runs'][1]['duplicate_seed'])
+        tasks[2]['runs'][0]['server_id'] = 'old'
+        second = custom_comparison(tasks, runs=['run-base', 'run-half', 'run-42b'])
+        self.assertTrue(all(row['duplicate_seed'] for row in second['runs'][1:]))
 
     def test_missing_side_unknown_window_and_missing_runs_are_explained(self):
         """基准或候选缺某个 horizon 时差值留空并给出原因；窗口未知照常展示；库外运行单列。"""
@@ -771,6 +810,9 @@ class CustomComparisonTests(unittest.TestCase):
         rows = {row['run_id']: row for row in data['runs']}
         self.assertEqual([item['run_id'] for item in data['missing']], ['ghost'])
         self.assertIsNone(rows['run-base']['input_len'])
+        self.assertFalse(rows['run-half']['paired'])
+        self.assertIn('输入长度 未知', rows['run-half']['pair_reason'])
+        self.assertIsNone(rows['run-half']['deltas']['overall'])
         self.assertIsNone(rows['run-half']['values']['horizon_3'])
         self.assertEqual(rows['run-half']['reasons']['horizon_3'], '没有 horizon_3 指标')
         self.assertIsNone(rows['run-half']['deltas']['horizon_3'])
@@ -802,6 +844,11 @@ class CustomComparisonTests(unittest.TestCase):
         self.assertEqual(workbook.sheetnames, ['values', 'deltas'])
         self.assertEqual(workbook['values'].cell(2, 1).value, 'run-base')
         self.assertEqual([cell.value for cell in workbook['deltas'][2]][:4], ['run-43', 43, '否', 'seed 不一致：候选 43，基准 42'])
+        self.assertEqual([cell.value for cell in workbook['deltas'][3]][:4], ['run-42b', 42, '否', '执行机 不一致：候选 new，基准 old'])
+        self.assertTrue(all(cell.value is None for cell in list(workbook['deltas'][3])[4:]))
+        import csv
+        csv_rows = list(csv.DictReader(io.StringIO(csv_body)))
+        self.assertTrue(all(not row['delta_MAE'] for row in csv_rows if row['run_id'] == 'run-42b'))
 
 
 class ComparisonRulesPreviewTests(unittest.TestCase):

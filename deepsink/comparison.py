@@ -95,18 +95,21 @@ def build_results(tasks, *, servers=(), horizon=-1):
 
 
 def plan_coverage(tasks, plans, *, servers=(), horizon=-1):
-    """按计划统计参与对比的任务数与该范围内有完整指标的任务数，准入口径与导出完全一致。"""
+    """分别统计计划的指标覆盖与其中已有通过审计运行的任务数。"""
     scope = metric_scope(horizon)
     by_task = {task['task_id']: task for task in tasks}
     coverage = []
     for plan in plans:
         linked = [by_task[task_id] for task_id in plan.get('task_ids', ()) if task_id in by_task]
-        covered = 0
+        covered, audited = 0, 0
         for task in linked:
             runs = [run for run in task['runs'] if not servers or run['server_id'] in servers]
-            if any(admission(task, run, scope)[1] is None for run in runs):
+            admitted = [run for run in runs if admission(task, run, scope)[1] is None]
+            if admitted:
                 covered += 1
-        coverage.append(dict(plan_id=plan['plan_id'], tasks=len(linked), covered=covered))
+            if any(run.get('status') in ('audit_passed', 'completed') and (run.get('audit_meta') or {}).get('passed') is True for run in admitted):
+                audited += 1
+        coverage.append(dict(plan_id=plan['plan_id'], tasks=len(linked), covered=covered, audited=audited))
     return coverage
 
 
@@ -178,8 +181,20 @@ CUSTOM_METRICS = ('MAE', 'MAPE', 'RMSE')
 """ 自选运行并排展示的指标顺序；MAPE 与差值分别按百分数和百分点理解。 """
 
 
+def _pair_problem(row, base):
+    """自选差值的基础条件必须已知且一致，训练配置与单因素差异仍由原件核对。"""
+    for key, label in (('dataset', '数据集'), ('server_id', '执行机'), ('input_len', '输入长度'), ('output_len', '输出长度'), ('seed', 'seed'), ('epoch_budget', '训练预算')):
+        candidate, reference = row.get(key), base.get(key)
+        valid = lambda value: type(value) is int and value >= (0 if key == 'seed' else 1) if key in ('input_len', 'output_len', 'seed', 'epoch_budget') else isinstance(value, str) and bool(value.strip())
+        if not valid(candidate) or not valid(reference):
+            return f'{label} 未知，无法确认配对（候选 {candidate}，基准 {reference}）'
+        if candidate != reference:
+            return f'{label} 不一致：候选 {candidate}，基准 {reference}'
+    return None
+
+
 def custom_comparison(tasks, *, runs=(), base=None):
-    """按运行编号整理自选对比：多 horizon 并排，只有 seed 一致时才计算候选减基准的差值。"""
+    """按运行编号整理自选对比：基础条件已知且一致时计算候选减基准的差值。"""
     index = {}
     for task in tasks:
         for run in task['runs']:
@@ -207,25 +222,14 @@ def custom_comparison(tasks, *, runs=(), base=None):
             values[scope] = None if problem else dict(zip(CUSTOM_METRICS, pair))
             if problem:
                 reasons[scope] = problem['reason']
-        rows.append(dict(run_id=run_id, task_id=task['task_id'], name=task.get('name'), model=task.get('model'), dataset=task.get('dataset'), condition=task.get('condition'), seed=task.get('seed'), server_id=run.get('server_id'), status=run.get('status'), input_len=run.get('input_len'), output_len=run.get('output_len'), run_tag=run.get('run_tag'), resumed_from=run.get('resumed_from'), result_path=run.get('result_path'), audit_path=run.get('audit_path'), config_path=run.get('config_path'), updated_at=run.get('updated_at'), values=values, reasons=reasons, baseline=run_id == base, paired=None, pair_reason=None, duplicate_seed=False, deltas={}))
+        rows.append(dict(run_id=run_id, task_id=task['task_id'], name=task.get('name'), model=task.get('model'), dataset=task.get('dataset'), condition=task.get('condition'), seed=task.get('seed'), server_id=run.get('server_id'), status=run.get('status'), input_len=run.get('input_len'), output_len=run.get('output_len'), epoch_budget=run.get('epoch_budget'), run_tag=run.get('run_tag'), resumed_from=run.get('resumed_from'), result_path=run.get('result_path'), audit_path=run.get('audit_path'), config_path=run.get('config_path'), updated_at=run.get('updated_at'), values=values, reasons=reasons, baseline=run_id == base, paired=None, pair_reason=None, duplicate_seed=False, deltas={}))
     base_row = next(row for row in rows if row['baseline'])
-    base_seed, base_values = base_row['seed'], base_row['values']
-    paired_seeds = {row['seed']: 0 for row in rows if not row['baseline'] and type(row['seed']) is int and type(base_seed) is int and row['seed'] == base_seed}
+    base_values = base_row['values']
     for row in rows:
-        if not row['baseline'] and type(row['seed']) is int and type(base_seed) is int and row['seed'] == base_seed:
-            paired_seeds[row['seed']] += 1
+        row['pair_reason'] = _pair_problem(row, base_row)
+        row['paired'] = row['pair_reason'] is None
     for row in rows:
-        if row['baseline']:
-            row['paired'] = True
-        elif type(row['seed']) is not int or type(base_seed) is not int:
-            row['paired'] = False
-            row['pair_reason'] = 'seed 未知，无法确认配对（候选 ' + str(row['seed']) + '，基准 ' + str(base_seed) + '）'
-        elif row['seed'] != base_seed:
-            row['paired'] = False
-            row['pair_reason'] = f"seed 不一致：候选 {row['seed']}，基准 {base_seed}"
-        else:
-            row['paired'] = True
-            row['duplicate_seed'] = paired_seeds[row['seed']] > 1
+        row['duplicate_seed'] = not row['baseline'] and row['paired'] and sum(other['paired'] and not other['baseline'] and other['seed'] == row['seed'] for other in rows) > 1
         for scope in scopes:
             if row['baseline'] or not row['paired']:
                 row['deltas'][scope] = None
@@ -233,7 +237,7 @@ def custom_comparison(tasks, *, runs=(), base=None):
                 row['deltas'][scope] = {metric: row['values'][scope][metric] - base_values[scope][metric] for metric in CUSTOM_METRICS}
             else:
                 row['deltas'][scope] = None
-    return dict(mode='custom', base=base, runs=rows, scopes=scopes, metrics=list(CUSTOM_METRICS), mape_unit='percent', missing=missing, note='MAPE 与 MAPE 差值分别按百分数和百分点展示；只有候选与基准 seed 一致时才计算差值，seed 未知或不一致时只列数值并单独提示。')
+    return dict(mode='custom', base=base, runs=rows, scopes=scopes, metrics=list(CUSTOM_METRICS), mape_unit='percent', missing=missing, note='MAPE 与 MAPE 差值分别按百分数和百分点展示；仅在数据集、实际执行机、输入输出长度、seed 和训练预算已知且一致时计算差值，否则只列原值并提示原因。基础条件一致不代表训练配置或单因素条件已核验。')
 
 
 def load_custom(db, *, runs=(), base=None):
@@ -251,7 +255,7 @@ def _custom_rows(data):
         for scope in data['scopes']:
             values = row['values'].get(scope) or {}
             deltas = row['deltas'].get(scope) or {}
-            rows.append(dict(run_id=row['run_id'], task_id=row['task_id'], dataset=row['dataset'], model=row['model'], condition=row['condition'], seed=row['seed'], server_id=row['server_id'], input_len=row['input_len'], output_len=row['output_len'], role='基准' if row['baseline'] else '候选', scope=scope, MAE=values.get('MAE'), MAPE=values.get('MAPE'), RMSE=values.get('RMSE'), paired='' if row['baseline'] else ('是' if row['paired'] else '否'), delta_MAE=deltas.get('MAE'), delta_MAPE_pp=deltas.get('MAPE'), delta_RMSE=deltas.get('RMSE'), reason=row['reasons'].get(scope) or (None if row['baseline'] or row['paired'] else row['pair_reason'])))
+            rows.append(dict(run_id=row['run_id'], task_id=row['task_id'], dataset=row['dataset'], model=row['model'], condition=row['condition'], seed=row['seed'], server_id=row['server_id'], input_len=row['input_len'], output_len=row['output_len'], epoch_budget=row['epoch_budget'], role='基准' if row['baseline'] else '候选', scope=scope, MAE=values.get('MAE'), MAPE=values.get('MAPE'), RMSE=values.get('RMSE'), paired='' if row['baseline'] else ('是' if row['paired'] else '否'), delta_MAE=deltas.get('MAE'), delta_MAPE_pp=deltas.get('MAPE'), delta_RMSE=deltas.get('RMSE'), reason=row['reasons'].get(scope) or (None if row['baseline'] or row['paired'] else row['pair_reason'])))
     return rows
 
 
@@ -265,9 +269,9 @@ def _custom_workbook(data):
     workbook = Workbook()
     values = workbook.active
     values.title = 'values'
-    values.append(['run_id', 'task_id', 'dataset', 'model', 'condition', 'seed', 'server_id', 'input_len', 'output_len', 'role'] + [f'{scope}-{metric}' for scope in data['scopes'] for metric in data['metrics']])
+    values.append(['run_id', 'task_id', 'dataset', 'model', 'condition', 'seed', 'server_id', 'input_len', 'output_len', 'epoch_budget', 'role'] + [f'{scope}-{metric}' for scope in data['scopes'] for metric in data['metrics']])
     for row in data['runs']:
-        values.append([row['run_id'], row['task_id'], row['dataset'], row['model'], row['condition'], row['seed'], row['server_id'], row['input_len'], row['output_len'], '基准' if row['baseline'] else '候选'] + [(row['values'].get(scope) or {}).get(metric) for scope in data['scopes'] for metric in data['metrics']])
+        values.append([row['run_id'], row['task_id'], row['dataset'], row['model'], row['condition'], row['seed'], row['server_id'], row['input_len'], row['output_len'], row['epoch_budget'], '基准' if row['baseline'] else '候选'] + [(row['values'].get(scope) or {}).get(metric) for scope in data['scopes'] for metric in data['metrics']])
     deltas = workbook.create_sheet('deltas')
     deltas.append(['run_id', 'seed', 'paired', 'pair_reason'] + [f'{scope}-Δ{metric}' for scope in data['scopes'] for metric in data['metrics']])
     for row in data['runs']:

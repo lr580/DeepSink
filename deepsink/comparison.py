@@ -504,6 +504,104 @@ def _publish_default(staging, output):
             raise
 
 
+MARKDOWN_METRICS = {'MAPE': 'MAPE (%)', 'MAPE SD': 'MAPE SD (%)'}
+""" Markdown 表头的指标名：与页面矩阵一致，MAPE 标注百分数单位。 """
+
+
+def _markdown_number(value, digits):
+    """按页面口径写数值：保留两位小数时固定两位，否则千分位并最多四位小数。"""
+    if digits == 2:
+        return f'{value:.2f}'
+    text = f'{value:,.4f}'
+    return text.rstrip('0').rstrip('.') if '.' in text else text
+
+
+def _markdown_text(value):
+    """竖线与换行会切断 GFM 表格，单元格先转义再写入。"""
+    return str(value).replace('\\', '\\\\').replace('|', '\\|').replace('\n', ' ')
+
+
+def markdown_table(view, labels, sources, *, sort=None, digits=0):
+    """把页面矩阵写成 GFM 表格：表头与列顺序同页面，同列最优加粗、次优下划线。
+
+    sort 为 (列号, 'asc'|'desc')，与页面表头排序同口径：空值沉底，同值保持矩阵原有顺序。
+    """
+    if digits not in (0, 2):
+        raise ValueError('digits 仅支持 0 或 2')
+    columns = [list(pair) for pair in view.columns]
+    label_rows = json.loads(labels.to_json(orient='records'))
+    lines = json.loads(view.to_json(orient='values', double_precision=15))
+    order = list(range(len(label_rows)))
+    if sort is not None:
+        column, direction = sort
+        if not 0 <= column < len(columns):
+            raise ValueError(f'排序列超出当前矩阵的列范围：{column}')
+        if direction not in ('asc', 'desc'):
+            raise ValueError('排序方向仅支持 asc 或 desc')
+        sign = 1 if direction == 'asc' else -1
+        order.sort(key=lambda index: (lines[index][column] is None, 0 if lines[index][column] is None else sign * lines[index][column]))
+    # 与页面同源的同列标注：误差指标越小越优，最优加粗、次优下划线，并列同样标。
+    marks = []
+    for column in range(len(columns)):
+        ladder = sorted({line[column] for line in lines if isinstance(line[column], (int, float))})
+        cell_marks = {}
+        for index, line in enumerate(lines):
+            value = line[column]
+            if not isinstance(value, (int, float)):
+                continue
+            if ladder and value == ladder[0]:
+                cell_marks[index] = 'best'
+            elif len(ladder) > 1 and value == ladder[1]:
+                cell_marks[index] = 'second'
+        marks.append(cell_marks)
+    names = list(label_rows[0]) if label_rows else []
+    header = [_markdown_text(name) for name in names]
+    for dataset, metric in columns:
+        header.append(_markdown_text(f'{dataset} {MARKDOWN_METRICS.get(metric, metric)}'))
+    rows = ['| ' + ' | '.join(header) + ' |', '| ' + ' | '.join('---' for _ in header) + ' |']
+    for index in order:
+        label = label_rows[index]
+        baseline = any(entry.get('origin') == 'baseline' for entries in sources[index].values() for entry in entries)
+        cells = []
+        for name in names:
+            text = '—' if label.get(name) is None else _markdown_text(label[name])
+            if name == 'Model' and baseline:
+                text += '（文献）'
+            cells.append(text)
+        for column, value in enumerate(lines[index]):
+            if value is None:
+                cells.append('—')
+                continue
+            text = _markdown_text(_markdown_number(value, digits))
+            mark = marks[column].get(index)
+            cells.append(f'**{text}**' if mark == 'best' else f'<u>{text}</u>' if mark == 'second' else text)
+        rows.append('| ' + ' | '.join(cells) + ' |')
+    return '\n'.join(rows) + '\n'
+
+
+def export_markdown(db, *, mode='plan', root=None, servers=(), datasets=(), seeds=(), models=(), horizon=-1, plans=(), baselines=None, sort=None, digits=0):
+    """按页面当前筛选生成一张 GFM 表格；数据加载、行排序与同列标注都与网页矩阵共用同一份口径。"""
+    from .comparison_layout import comparison_view, plan_rules
+    if mode not in ('plan', 'all'):
+        raise ValueError('Markdown 导出仅支持 plan 或 all 模式')
+    data = load_comparison(db, root=root, servers=servers, datasets=datasets, seeds=seeds, models=models, horizon=horizon, plans=plans)
+    # 文献基准只并入本次导出的矩阵，任务、覆盖数与待补项仍按自有运行统计。
+    if baselines:
+        _, baseline_rows, baseline_sources = baseline_selection(*baselines, datasets=datasets)
+        if len(baseline_rows):
+            data['results'] = extend_results(data['results'], baseline_rows)
+            data['sources'] = [*data['sources'], *baseline_sources]
+    if not data['sources']:
+        reasons = '; '.join(dict.fromkeys(item['reason'] for item in data['skipped'])) or '没有匹配任务'
+        raise ValueError('没有可导出的完整指标：' + reasons)
+    if mode == 'all':
+        view, labels, sources = merged_view(data)
+    else:
+        factors, group_seeds = plan_rules(data['plans'][0]) if data['plans'] else ({}, ())
+        view, labels, sources = comparison_view(data['results'], data['sources'], factors, group_seeds)
+    return markdown_table(view, labels, sources, sort=sort, digits=digits)
+
+
 def export_results(db, output=None, fmt='csv', *, root=None, servers=(), datasets=(), seeds=(), models=(), horizon=-1, plans=(), labels='compact', extras=(), single_sheet=False, baselines=None):
     """默认在 exports 下刷新本次对比产物，指定其他路径时创建独立报告目录。"""
     output = DEFAULT_EXPORTS if output is None else Path(output).expanduser()

@@ -267,7 +267,7 @@ class LibraryIntegrationTests(unittest.TestCase):
         """页面下载在服务端生成产物，文件名与内容跟随模式、格式与预测步。"""
         from deepsink.web.service import export_download
         plans = [dict(plan_id='A', title='主对比', task_ids=['task-one']), dict(plan_id='B', title='可靠性', task_ids=['task-one', 'task-two'])]
-        types = {'plan': ('xlsx', '.xlsx', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'), 'merged': ('xlsx', '.xlsx', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'), 'csv': ('csv', '.csv', 'text/csv; charset=utf-8'), 'json': ('csv', '.json', 'application/json; charset=utf-8'), 'latex': ('latex', '.tex', 'text/x-tex; charset=utf-8')}
+        types = {'plan': ('xlsx', '.xlsx', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'), 'merged': ('xlsx', '.xlsx', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'), 'csv': ('csv', '.csv', 'text/csv; charset=utf-8'), 'json': ('csv', '.json', 'application/json; charset=utf-8'), 'latex': ('latex', '.tex', 'text/x-tex; charset=utf-8'), 'markdown': ('markdown', '.md', 'text/markdown; charset=utf-8')}
         with mock.patch('deepsink.plan_store.select_plans', return_value=plans):
             for fmt, (kind, suffix, media) in types.items():
                 with self.subTest(fmt=fmt):
@@ -283,6 +283,45 @@ class LibraryIntegrationTests(unittest.TestCase):
             for params, reason in [({'mode': ['all'], 'format': ['docx']}, '导出格式'), ({'mode': ['plan'], 'format': ['plan']}, '选择计划'), ({'mode': ['sheet'], 'format': ['csv']}, '导出模式')]:
                 with self.subTest(params=params), self.assertRaisesRegex(ValueError, reason):
                     export_download('unused.db', params)
+
+    def test_markdown_export_marks_sort_and_digits_follow_page_matrix(self):
+        """Markdown 导出与页面矩阵同源：列序一致，最优加粗、次优下划线（并列同标），排序与两位小数生效。"""
+        from deepsink.web.service import comparison_data, export_download
+        tasks = sample()
+        third = copy.deepcopy(tasks[1])
+        third.update(task_id='task-three', seed=43)
+        third['runs'][0].update(run_id='run_three', input_len=12, output_len=12, metrics={'overall': {'MAE': 2.5, 'MAPE': 0.2, 'RMSE': 5.0}})
+        tasks.append(third)
+        plans = [dict(plan_id='A', title='主对比', task_ids=['task-one', 'task-two', 'task-three'])]
+        cells = lambda line: [cell.strip() for cell in line.strip().strip('|').split('|')]
+        with mock.patch('deepsink.task_store.select_tasks', return_value=tasks), mock.patch('deepsink.plan_store.select_plans', return_value=plans):
+            api = comparison_data('unused.db', {'plan': ['A']})
+            name, media, payload = export_download('unused.db', {'mode': ['plan'], 'plan': ['A'], 'format': ['markdown']})
+            two = export_download('unused.db', {'mode': ['plan'], 'plan': ['A'], 'format': ['markdown'], 'digits': ['2']})[2]
+            asc = export_download('unused.db', {'mode': ['plan'], 'plan': ['A'], 'format': ['markdown'], 'sort_col': ['0'], 'sort_dir': ['asc']})[2]
+            desc = export_download('unused.db', {'mode': ['plan'], 'plan': ['A'], 'format': ['markdown'], 'sort_col': ['0'], 'sort_dir': ['desc']})[2]
+            for params, reason in [({'mode': ['plan'], 'plan': ['A'], 'format': ['markdown'], 'sort_col': ['9']}, '排序列'), ({'mode': ['plan'], 'plan': ['A'], 'format': ['markdown'], 'digits': ['1']}, 'digits')]:
+                with self.subTest(params=params), self.assertRaisesRegex(ValueError, reason):
+                    export_download('unused.db', params)
+        self.assertEqual((name, media), ('markdown-A-overall.md', 'text/markdown; charset=utf-8'))
+        lines = payload.decode('utf-8').splitlines()
+        self.assertEqual(cells(lines[0]), ['Model', 'Condition', 'Seed', 'run_id'] + [f'{dataset} {metric if metric != "MAPE" else "MAPE (%)"}' for dataset, metric in api['columns']])
+        self.assertEqual(cells(lines[1]), ['---'] * len(cells(lines[0])))
+        body = [cells(line) for line in lines[2:]]
+        self.assertEqual(len(body), len(api['rows']))
+        # 未指定排序时保持矩阵原有行序（与页面接口一致）。
+        self.assertEqual([row[3] for row in body], [row['label'].get('run_id') or '—' for row in api['rows']])
+        by_run = {row[3]: row[4:] for row in body}
+        self.assertEqual(by_run['run_one'], ['**2.5**', '**12.5**', '**4.5**'])
+        self.assertEqual(by_run['run_two'], ['<u>6.5</u>', '25', '8.5'])
+        # 第三条运行在矩阵里不需要 run_id 定序，标签留空时页面与导出都显示破折号。
+        self.assertEqual(by_run['—'], ['**2.5**', '<u>20</u>', '<u>5</u>'])
+        # 排序列与方向跟随页面表头：升序按 MAE 由小到大，降序反过来；同值保持原顺序。
+        order = lambda text: [row[3] for row in (cells(line) for line in text.decode('utf-8').splitlines()[2:])]
+        self.assertEqual(order(asc), ['run_one', '—', 'run_two'])
+        self.assertEqual(order(desc), ['run_two', 'run_one', '—'])
+        self.assertEqual({row[3]: row[4:] for row in (cells(line) for line in two.decode('utf-8').splitlines()[2:])}['run_one'], ['**2.50**', '**12.50**', '**4.50**'])
+
 
     def test_experiment_model_filter_reaches_page_matrix_and_export(self):
         """实验模型筛选按模型取数：页面矩阵与导出收到同一份模型清单，不筛选时不传。"""

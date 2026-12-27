@@ -372,13 +372,28 @@ def baseline_set(params):
 EXPORT_ARTIFACTS = {'plan': ('xlsx', False, 'comparison.xlsx'), 'merged': ('xlsx', True, 'comparison_merged.xlsx'), 'csv': ('csv', False, 'results.csv'), 'json': ('csv', False, 'sources.json'), 'latex': ('latex', False, 'comparison.tex')}
 """ 页面导出菜单可下载的产物：导出格式、是否合并成一张总表、临时目录内的文件名。 """
 
-EXPORT_TYPES = {'xlsx': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', 'csv': 'text/csv; charset=utf-8', 'json': 'application/json; charset=utf-8', 'tex': 'text/x-tex; charset=utf-8'}
+EXPORT_TYPES = {'xlsx': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', 'csv': 'text/csv; charset=utf-8', 'json': 'application/json; charset=utf-8', 'tex': 'text/x-tex; charset=utf-8', 'md': 'text/markdown; charset=utf-8'}
 """ 导出文件的响应类型；网页按 Content-Disposition 保存为附件。 """
+
+
+def markdown_sort(params):
+    """读取页面当前的排序列与方向；都没传时返回 None，保持矩阵原有行顺序。"""
+    values = params.get('sort_col') or []
+    if not values:
+        return None
+    try:
+        column = int(values[0])
+    except ValueError as exc:
+        raise ValueError('排序列必须是非负整数') from exc
+    direction = (params.get('sort_dir') or ['asc'])[0]
+    if column < 0 or direction not in ('asc', 'desc'):
+        raise ValueError('排序列必须是非负整数，排序方向仅支持 asc 或 desc')
+    return column, direction
 
 
 def export_download(db, params):
     """按页面当前筛选在服务端生成一份对比产物，返回文件名、响应类型与字节；口径与页面矩阵共用同一份数据加载。"""
-    from ..comparison import export_results
+    from ..comparison import export_markdown, export_results
     mode = (params.get('mode') or ['plan'])[0]
     if mode not in ('plan', 'all', 'custom'):
         raise ValueError('导出模式仅支持 plan、all 或 custom')
@@ -392,21 +407,27 @@ def export_download(db, params):
             raise ValueError('自选运行导出需要先选择运行')
         payload = export_custom(db, runs=runs, base=(params.get('base') or [''])[0], fmt=kind)
         return (f'custom-{len(runs)}-runs.{kind}', EXPORT_TYPES[kind], payload)
-    if fmt not in EXPORT_ARTIFACTS:
-        raise ValueError('导出格式仅支持：' + '、'.join(EXPORT_ARTIFACTS))
+    if fmt not in EXPORT_ARTIFACTS and fmt != 'markdown':
+        raise ValueError('导出格式仅支持：' + '、'.join([*EXPORT_ARTIFACTS, 'markdown']))
     plans = plan_scope(params) if mode == 'all' else [value for value in params.get('plan', []) if value]
     if not plans:
         raise ValueError('导出需要先在页面上选择计划')
     horizon = int(params.get('horizon', [-1])[0])
+    scope = 'overall' if horizon == -1 else 'horizon-' + str(horizon)
+    label = 'all-plans' if mode == 'all' else '-'.join(plans)
+    label = re.sub(r'[^0-9A-Za-z._-]+', '_', label).strip('_') or 'plans'
+    if fmt == 'markdown':
+        digits = (params.get('digits') or ['0'])[0]
+        if digits not in ('0', '2'):
+            raise ValueError('digits 仅支持 0 或 2')
+        text = export_markdown(db, mode=mode, servers=params.get('server', []), datasets=dataset_scope(params), models=model_scope(params), horizon=horizon, plans=plans, baselines=baseline_scope(params), sort=markdown_sort(params), digits=int(digits))
+        return (f'markdown-{label}-{scope}.md', EXPORT_TYPES['md'], text.encode('utf-8'))
     kind, single_sheet, name = EXPORT_ARTIFACTS[fmt]
     extras = ['json'] if fmt == 'json' else []
     with tempfile.TemporaryDirectory(prefix='board-export-') as folder:
         report = Path(folder) / 'report'
         export_results(db, report, kind, servers=params.get('server', []), datasets=dataset_scope(params), models=model_scope(params), horizon=horizon, plans=plans, single_sheet=single_sheet, extras=extras, baselines=baseline_scope(params))
         payload = (report / name).read_bytes()
-    scope = 'overall' if horizon == -1 else 'horizon-' + str(horizon)
-    label = 'all-plans' if mode == 'all' else '-'.join(plans)
-    label = re.sub(r'[^0-9A-Za-z._-]+', '_', label).strip('_') or 'plans'
     suffix = Path(name).suffix
     return (f'{fmt}-{label}-{scope}{suffix}', EXPORT_TYPES[suffix[1:]], payload)
 

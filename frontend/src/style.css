@@ -42,3 +42,7 @@ dialog{padding:0;width:min(1200px,95vw);max-height:88vh;border:1px solid #cbd7d9
 /* 宽屏导航收起：侧栏整块隐藏且内容区左外边距归零，面板与表格跟着铺满可用宽度；窄屏仍由汉堡按钮弹出浮层，收起按钮只在宽屏出现。 */
 @media(min-width:1111px){.shell.nav-collapsed aside{display:none}.shell.nav-collapsed .workspace{margin-left:0}}
 @media(max-width:1110px){.nav-toggle{display:none!important}}
+/* 任务详情顶部改为上下两段：任务名称独占一行，查看对比按钮按可用宽度自动折行，避免长标题把弹窗撑出横向滚动条。 */
+.detail-title.detail-head{flex-direction:column;align-items:stretch;gap:12px}.detail-head .toolbar{flex-wrap:wrap;justify-content:flex-start}.detail-head .toolbar button{max-width:100%;white-space:normal;text-align:left}
+/* 多任务候选：宽卡片每行最多两列，数据集与条件作标题，任务和运行编号独立成行便于辨认。 */
+.task-pick-list{display:grid;grid-template-columns:repeat(auto-fit,minmax(420px,1fr));gap:12px}.task-pick-card{min-width:0;padding:12px 15px;background:#fbfdfc;border:1px solid #dce4e5;border-radius:6px}.task-pick-title{display:block;width:100%;overflow-wrap:anywhere;margin-bottom:6px}.task-pick-id{display:grid;gap:3px;font-size:16px}.task-pick-id code{overflow-wrap:anywhere;color:#52656e}.task-pick-id small{color:#7a888f}

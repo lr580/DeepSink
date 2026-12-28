@@ -830,6 +830,19 @@ class CustomComparisonTests(unittest.TestCase):
                     self.assertEqual(row['values']['overall']['MAE'], 4.0)
                 self.assertTrue(all(value is None for value in row['deltas'].values()))
 
+    def test_pair_kind_separates_unknown_metadata_from_mismatch(self):
+        """配对不合格分两类：判据取值未知属元数据不足，取值不同属口径不同，供页面分色与分组计数。"""
+        from deepsink.comparison import custom_comparison
+        tasks = custom_sample()
+        tasks[3]['runs'][0]['input_len'] = None
+        tasks[2]['runs'][0]['server_id'] = 'new'
+        rows = {row['run_id']: row for row in custom_comparison(tasks, runs=['run-base', 'run-43', 'run-42b', 'run-half'], base='run-base')['runs']}
+        self.assertEqual((rows['run-43']['pair_kind'], rows['run-43']['pair_label']), ('mismatch', 'seed'))
+        self.assertEqual((rows['run-42b']['pair_kind'], rows['run-42b']['pair_label']), ('mismatch', '执行机'))
+        self.assertEqual((rows['run-half']['pair_kind'], rows['run-half']['pair_label']), ('unknown', '输入长度'))
+        self.assertIsNone(rows['run-base']['pair_kind'])
+        self.assertIsNone(rows['run-base']['pair_label'])
+
     def test_duplicate_seed_only_counts_compatible_candidates(self):
         """跨服同 seed 不冒充同条件重复，兼容的重复则各自保留。"""
         from deepsink.comparison import custom_comparison
@@ -874,6 +887,12 @@ class CustomComparisonTests(unittest.TestCase):
             self.assertEqual((name, media), ('custom-3-runs.json', 'application/json; charset=utf-8'))
             csv_body = export_custom('unused.db', runs=runs, base='run-base', fmt='csv').decode('utf-8-sig')
             book = export_custom('unused.db', runs=runs, base='run-base', fmt='xlsx')
+            md_name, md_media, md_body = export_download('unused.db', {'mode': ['custom'], 'format': ['markdown'], 'runs': [','.join(runs)], 'base': ['run-base'], 'digits': ['2'], 'custom_view': ['value']})
+        self.assertEqual((md_name, md_media), ('custom-3-runs-value.md', 'text/markdown; charset=utf-8'))
+        self.assertIn('Overall MAPE (%)', md_body.decode('utf-8'))
+        for params, reason in [({'mode': ['custom'], 'format': ['markdown'], 'runs': [','.join(runs)], 'custom_view': ['raw']}, '自选视图'), ({'mode': ['custom'], 'format': ['markdown'], 'runs': [','.join(runs)], 'digits': ['1']}, 'digits')]:
+            with self.subTest(params=params), self.assertRaisesRegex(ValueError, reason):
+                export_download('unused.db', params)
         self.assertIn('delta_MAPE_pp', csv_body)
         self.assertIn('run-43', csv_body)
         from io import BytesIO
@@ -888,6 +907,59 @@ class CustomComparisonTests(unittest.TestCase):
         import csv
         csv_rows = list(csv.DictReader(io.StringIO(csv_body)))
         self.assertTrue(all(not row['delta_MAE'] for row in csv_rows if row['run_id'] == 'run-42b'))
+
+    def test_custom_export_follows_baseline_switch(self):
+        """关闭基准时导出与页面一致：只给原值，省掉服务器与角色/配对/差值列，Markdown 文件名标 value。"""
+        from deepsink.comparison import custom_comparison, custom_markdown, export_custom
+        from deepsink.web.service import export_download
+        runs = ['run-base', 'run-half', 'run-43']
+        with mock.patch('deepsink.task_store.is_legacy', return_value=False), mock.patch('deepsink.task_store.select_tasks', return_value=custom_sample()):
+            csv_body = export_custom('unused.db', runs=runs, base='run-base', fmt='csv', baseline=False).decode('utf-8-sig')
+        header = csv_body.splitlines()[0].split(',')
+        self.assertNotIn('server_id', header)
+        self.assertNotIn('role', header)
+        self.assertNotIn('delta_MAE', header)
+        self.assertIn('MAE', header)
+        data = custom_comparison(custom_sample(), runs=runs, base='run-base')
+        fixed = [cell.strip() for cell in custom_markdown(data, view='value', show_pairing=False, show_server=False).splitlines()[0].strip().strip('|').split('|')]
+        self.assertEqual(fixed[:2], ['运行', 'Seed'])
+        self.assertNotIn('角色', fixed)
+        self.assertNotIn('配对', fixed)
+        self.assertNotIn('服务器', fixed)
+        self.assertIn('Overall MAE', fixed)
+        with mock.patch('deepsink.task_store.is_legacy', return_value=False), mock.patch('deepsink.task_store.select_tasks', return_value=custom_sample()):
+            name, media, body = export_download('unused.db', {'mode': ['custom'], 'format': ['markdown'], 'runs': [','.join(runs)], 'base': ['run-base'], 'baseline': ['0'], 'custom_view': ['delta'], 'digits': ['2']})
+        self.assertTrue(name.endswith('-value.md'), name)
+        self.assertNotIn('服务器', body.decode('utf-8'))
+
+    def test_custom_markdown_export_follows_page_values_and_marks(self):
+        """自选 Markdown 与页面同源：列序、数值/差值切换与两位小数生效，基准行只作参照不参与最优/次优。"""
+        from deepsink.comparison import custom_comparison, custom_markdown
+        data = custom_comparison(custom_sample(), runs=['run-base', 'run-half', 'run-43'], base='run-base')
+        cells = lambda line: [cell.strip() for cell in line.strip().strip('|').split('|')]
+        lines = custom_markdown(data).splitlines()
+        self.assertEqual(cells(lines[0]), ['运行', '角色', 'Seed', '配对', '数据集', '服务器', '窗口', 'Overall ΔMAE', 'Overall MAPE Δ (pp)', 'Overall ΔRMSE', 'Horizon 3 ΔMAE', 'Horizon 3 MAPE Δ (pp)', 'Horizon 3 ΔRMSE'])
+        self.assertEqual(cells(lines[1]), ['---'] * len(cells(lines[0])))
+        body = {row[0]: row[1:] for row in (cells(line) for line in lines[2:])}
+        self.assertEqual(body['run-base'][:6], ['基准', '42', '—', 'SD', 'old', '输入 12 / 输出 12'])
+        self.assertEqual(body['run-base'][6:], ['基准'] * 6)
+        self.assertEqual(body['run-half'][:2], ['候选', '42'])
+        self.assertEqual(body['run-half'][6:9], ['**+2.00**', '**+10.00**', '**+2.00**'])
+        self.assertEqual(body['run-half'][9:], ['—', '—', '—'])
+        self.assertEqual(body['run-43'][:2], ['未配对', '43'])
+        self.assertIn('seed 不一致', body['run-43'][2])
+        self.assertEqual(body['run-43'][6:], ['—'] * 6)
+        value_lines = custom_markdown(data, view='value', digits=0).splitlines()
+        self.assertEqual(cells(value_lines[0])[7:10], ['Overall MAE', 'Overall MAPE (%)', 'Overall RMSE'])
+        values = {row[0]: row[1:] for row in (cells(line) for line in value_lines[2:])}
+        self.assertEqual(values['run-base'][6:9], ['2', '10', '3'])
+        self.assertEqual(values['run-43'][6:9], ['**2**', '**10**', '**3**'])
+        self.assertEqual(values['run-half'][6:9], ['<u>4</u>', '<u>20</u>', '<u>5</u>'])
+        with self.assertRaisesRegex(ValueError, '自选视图'):
+            custom_markdown(data, view='raw')
+        empty = custom_comparison(custom_sample(), runs=['run-none'])
+        with self.assertRaisesRegex(ValueError, '可并排的预测步'):
+            custom_markdown(empty)
 
 
 class ComparisonRulesPreviewTests(unittest.TestCase):

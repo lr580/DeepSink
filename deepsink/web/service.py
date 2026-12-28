@@ -334,6 +334,11 @@ def custom_data(db, params):
     return load_custom(db, runs=runs, base=(params.get('base') or [''])[0])
 
 
+def baseline_switch(params):
+    """读取自选运行的基准开关：关闭时页面与导出都只给原值，缺省按启用处理以兼容旧链接与旧视图。"""
+    return (params.get('baseline') or ['1'])[0] not in ('0', 'false', 'False', '')
+
+
 def comparison_data(db, params):
     """复用 llm_tfp 的运行结果和 board 的计划布局，返回完整来源明细、逐计划覆盖数与待补项；mode=all 输出合并总表。
 
@@ -423,12 +428,21 @@ def export_download(db, params):
     fmt = (params.get('format') or ['merged'])[0]
     if mode == 'custom':
         kind = 'xlsx' if fmt in ('custom', 'plan', 'merged') else fmt
-        if kind not in ('xlsx', 'csv', 'json'):
-            raise ValueError('自选运行导出支持 custom、csv 或 json')
+        if kind not in ('xlsx', 'csv', 'json', 'markdown'):
+            raise ValueError('自选运行导出支持 custom、csv、json 或 markdown')
         runs = [part for value in params.get('runs', []) for part in value.split(',') if part]
         if not runs:
             raise ValueError('自选运行导出需要先选择运行')
-        payload = export_custom(db, runs=runs, base=(params.get('base') or [''])[0], fmt=kind)
+        if kind == 'markdown':
+            digits = (params.get('digits') or ['2'])[0]
+            if digits not in ('0', '2'):
+                raise ValueError('digits 仅支持 0 或 2')
+            view = (params.get('custom_view') or ['delta'])[0]
+            if view not in ('delta', 'value'):
+                raise ValueError('自选视图仅支持 delta 或 value')
+            payload = export_custom(db, runs=runs, base=(params.get('base') or [''])[0], fmt='markdown', view=view, digits=int(digits), baseline=baseline_switch(params))
+            return (tagged(f'custom-{len(runs)}-runs-{view if baseline_switch(params) else "value"}.md'), EXPORT_TYPES['md'], payload)
+        payload = export_custom(db, runs=runs, base=(params.get('base') or [''])[0], fmt=kind, baseline=baseline_switch(params))
         return (tagged(f'custom-{len(runs)}-runs.{kind}'), EXPORT_TYPES[kind], payload)
     if fmt not in EXPORT_ARTIFACTS and fmt != 'markdown':
         raise ValueError('导出格式仅支持：' + '、'.join([*EXPORT_ARTIFACTS, 'markdown']))

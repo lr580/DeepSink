@@ -181,15 +181,19 @@ CUSTOM_METRICS = ('MAE', 'MAPE', 'RMSE')
 """ 自选运行并排展示的指标顺序；MAPE 与差值分别按百分数和百分点理解。 """
 
 
+PAIR_FIELDS = (('dataset', '数据集'), ('server_id', '执行机'), ('input_len', '输入长度'), ('output_len', '输出长度'), ('seed', 'seed'), ('epoch_budget', '训练预算'))
+""" 自选差值的配对判据与中文名；顺序决定提示里先报哪一项。 """
+
+
 def _pair_problem(row, base):
-    """自选差值的基础条件必须已知且一致，训练配置与单因素差异仍由原件核对。"""
-    for key, label in (('dataset', '数据集'), ('server_id', '执行机'), ('input_len', '输入长度'), ('output_len', '输出长度'), ('seed', 'seed'), ('epoch_budget', '训练预算')):
+    """返回第一处不合格的配对判据：kind 区分元数据缺失与口径不同，reason 供页面与导出直接展示。"""
+    for key, label in PAIR_FIELDS:
         candidate, reference = row.get(key), base.get(key)
         valid = lambda value: type(value) is int and value >= (0 if key == 'seed' else 1) if key in ('input_len', 'output_len', 'seed', 'epoch_budget') else isinstance(value, str) and bool(value.strip())
         if not valid(candidate) or not valid(reference):
-            return f'{label} 未知，无法确认配对（候选 {candidate}，基准 {reference}）'
+            return dict(kind='unknown', field=key, label=label, candidate=candidate, reference=reference, reason=f'{label} 未知，无法确认配对（候选 {candidate}，基准 {reference}）')
         if candidate != reference:
-            return f'{label} 不一致：候选 {candidate}，基准 {reference}'
+            return dict(kind='mismatch', field=key, label=label, candidate=candidate, reference=reference, reason=f'{label} 不一致：候选 {candidate}，基准 {reference}')
     return None
 
 
@@ -226,8 +230,12 @@ def custom_comparison(tasks, *, runs=(), base=None):
     base_row = next(row for row in rows if row['baseline'])
     base_values = base_row['values']
     for row in rows:
-        row['pair_reason'] = _pair_problem(row, base_row)
-        row['paired'] = row['pair_reason'] is None
+        problem = _pair_problem(row, base_row)
+        row['pair_reason'] = problem['reason'] if problem else None
+        row['pair_kind'] = problem['kind'] if problem else None
+        row['pair_field'] = problem['field'] if problem else None
+        row['pair_label'] = problem['label'] if problem else None
+        row['paired'] = problem is None
     for row in rows:
         row['duplicate_seed'] = not row['baseline'] and row['paired'] and sum(other['paired'] and not other['baseline'] and other['seed'] == row['seed'] for other in rows) > 1
         for scope in scopes:
@@ -237,7 +245,7 @@ def custom_comparison(tasks, *, runs=(), base=None):
                 row['deltas'][scope] = {metric: row['values'][scope][metric] - base_values[scope][metric] for metric in CUSTOM_METRICS}
             else:
                 row['deltas'][scope] = None
-    return dict(mode='custom', base=base, runs=rows, scopes=scopes, metrics=list(CUSTOM_METRICS), mape_unit='percent', missing=missing, note='MAPE 与 MAPE 差值分别按百分数和百分点展示；仅在数据集、实际执行机、输入输出长度、seed 和训练预算已知且一致时计算差值，否则只列原值并提示原因。基础条件一致不代表训练配置或单因素条件已核验。')
+    return dict(mode='custom', base=base, runs=rows, scopes=scopes, metrics=list(CUSTOM_METRICS), mape_unit='percent', missing=missing, note='MAPE 与 MAPE 差值分别按百分数和百分点展示；仅在数据集、实际执行机、输入输出长度、seed 和训练预算已知且一致时计算差值，否则只列原值并提示原因。不合格分两类：判据取值未知属元数据不足，需补登记；判据取值不同属口径不同，多见于跨数据集或逐 seed 并排。基础条件一致不代表训练配置或单因素条件已核验。')
 
 
 def load_custom(db, *, runs=(), base=None):
@@ -248,50 +256,155 @@ def load_custom(db, *, runs=(), base=None):
     return custom_comparison(select_tasks(db), runs=runs, base=base)
 
 
-def _custom_rows(data):
-    """把自选对比压成长表：每行一个运行的一个 horizon，CSV 与 Excel 共用。"""
+def _custom_rows(data, *, show_pairing=True, show_server=True):
+    """把自选对比压成长表：每行一个运行的一个 horizon，CSV 与 Excel 共用；关闭基准时不写角色与配对列。"""
+    drop = set() if show_server else {'server_id'}
+    if not show_pairing:
+        drop.update(('role', 'paired', 'delta_MAE', 'delta_MAPE_pp', 'delta_RMSE', 'reason'))
     rows = []
     for row in data['runs']:
         for scope in data['scopes']:
             values = row['values'].get(scope) or {}
             deltas = row['deltas'].get(scope) or {}
-            rows.append(dict(run_id=row['run_id'], task_id=row['task_id'], dataset=row['dataset'], model=row['model'], condition=row['condition'], seed=row['seed'], server_id=row['server_id'], input_len=row['input_len'], output_len=row['output_len'], epoch_budget=row['epoch_budget'], role='基准' if row['baseline'] else '候选', scope=scope, MAE=values.get('MAE'), MAPE=values.get('MAPE'), RMSE=values.get('RMSE'), paired='' if row['baseline'] else ('是' if row['paired'] else '否'), delta_MAE=deltas.get('MAE'), delta_MAPE_pp=deltas.get('MAPE'), delta_RMSE=deltas.get('RMSE'), reason=row['reasons'].get(scope) or (None if row['baseline'] or row['paired'] else row['pair_reason'])))
+            item = dict(run_id=row['run_id'], task_id=row['task_id'], dataset=row['dataset'], model=row['model'], condition=row['condition'], seed=row['seed'], server_id=row['server_id'], input_len=row['input_len'], output_len=row['output_len'], epoch_budget=row['epoch_budget'], role='基准' if row['baseline'] else '候选', scope=scope, MAE=values.get('MAE'), MAPE=values.get('MAPE'), RMSE=values.get('RMSE'), paired='' if row['baseline'] else ('是' if row['paired'] else '否'), delta_MAE=deltas.get('MAE'), delta_MAPE_pp=deltas.get('MAPE'), delta_RMSE=deltas.get('RMSE'), reason=row['reasons'].get(scope) or (None if row['baseline'] or row['paired'] else row['pair_reason']))
+            rows.append({key: value for key, value in item.items() if key not in drop})
     return rows
 
 
-def _custom_workbook(data):
-    """自选运行工作簿：数值页逐运行列出各 horizon，差值页只列已配对候选减基准。"""
+def _custom_workbook(data, *, show_pairing=True, show_server=True):
+    """自选运行工作簿：数值页逐运行列出各 horizon，差值页只列已配对候选减基准；关闭基准时只出数值页。"""
     from io import BytesIO
     try:
         from openpyxl import Workbook
     except ImportError as exc:
         raise ValueError('自选运行导出需要 openpyxl；请安装 "../llm_tfp[excel]"') from exc
+    base_fields = [('run_id', 'run_id'), ('task_id', 'task_id'), ('dataset', 'dataset'), ('model', 'model'), ('condition', 'condition'), ('seed', 'seed'), ('server_id', 'server_id'), ('input_len', 'input_len'), ('output_len', 'output_len'), ('epoch_budget', 'epoch_budget'), ('role', 'role')]
+    fields = [key for key, _ in base_fields if (show_server or key != 'server_id') and (show_pairing or key != 'role')]
     workbook = Workbook()
     values = workbook.active
     values.title = 'values'
-    values.append(['run_id', 'task_id', 'dataset', 'model', 'condition', 'seed', 'server_id', 'input_len', 'output_len', 'epoch_budget', 'role'] + [f'{scope}-{metric}' for scope in data['scopes'] for metric in data['metrics']])
+    values.append(fields + [f'{scope}-{metric}' for scope in data['scopes'] for metric in data['metrics']])
     for row in data['runs']:
-        values.append([row['run_id'], row['task_id'], row['dataset'], row['model'], row['condition'], row['seed'], row['server_id'], row['input_len'], row['output_len'], row['epoch_budget'], '基准' if row['baseline'] else '候选'] + [(row['values'].get(scope) or {}).get(metric) for scope in data['scopes'] for metric in data['metrics']])
-    deltas = workbook.create_sheet('deltas')
-    deltas.append(['run_id', 'seed', 'paired', 'pair_reason'] + [f'{scope}-Δ{metric}' for scope in data['scopes'] for metric in data['metrics']])
-    for row in data['runs']:
-        if row['baseline']:
-            continue
-        deltas.append([row['run_id'], row['seed'], '是' if row['paired'] else '否', row['pair_reason'] or ''] + [(row['deltas'].get(scope) or {}).get(metric) for scope in data['scopes'] for metric in data['metrics']])
-    deltas.column_dimensions['A'].width = 40
-    deltas.column_dimensions['D'].width = 46
+        record = dict(row, role='基准' if row['baseline'] else '候选')
+        values.append([record.get(key) for key in fields] + [(row['values'].get(scope) or {}).get(metric) for scope in data['scopes'] for metric in data['metrics']])
+    if show_pairing:
+        deltas = workbook.create_sheet('deltas')
+        deltas.append(['run_id', 'seed', 'paired', 'pair_reason'] + [f'{scope}-Δ{metric}' for scope in data['scopes'] for metric in data['metrics']])
+        for row in data['runs']:
+            if row['baseline']:
+                continue
+            deltas.append([row['run_id'], row['seed'], '是' if row['paired'] else '否', row['pair_reason'] or ''] + [(row['deltas'].get(scope) or {}).get(metric) for scope in data['scopes'] for metric in data['metrics']])
+        deltas.column_dimensions['A'].width = 40
+        deltas.column_dimensions['D'].width = 46
     buffer = BytesIO()
     workbook.save(buffer)
     workbook.close()
     return buffer.getvalue()
 
 
-def export_custom(db, *, runs=(), base=None, fmt='xlsx'):
-    """导出自选运行：xlsx 分「数值」「差值」两页，csv 为长表，json 为完整自选快照。"""
+CUSTOM_MARKDOWN_COLUMNS = ('运行', '角色', 'Seed', '配对', '数据集', '服务器', '窗口')
+""" 自选 Markdown 表格的固定列，与页面自选表同序；数值列按并排的 horizon 与指标续在后面。 """
+
+
+def _custom_scope_label(scope):
+    """自选表头的预测步名称，与页面 scopeLabel 一致。"""
+    return 'Overall' if scope == 'overall' else 'Horizon ' + str(scope).replace('horizon_', '')
+
+
+def _custom_metric_label(metric, view):
+    """自选表头的指标名称：差值视图的 MAPE 按百分点，数值视图标注百分数。"""
+    if view == 'value':
+        return 'MAPE (%)' if metric == 'MAPE' else metric
+    return 'MAPE Δ (pp)' if metric == 'MAPE' else 'Δ' + metric
+
+
+def _custom_cell_value(row, scope, metric, view):
+    """按页面当前视图取单元格原值：差值视图基准行不作差，缺失或未配对返回 None。"""
+    if view == 'value':
+        return (row['values'].get(scope) or {}).get(metric)
+    if row['baseline']:
+        return None
+    return (row['deltas'].get(scope) or {}).get(metric)
+
+
+def _custom_number(value, digits, *, delta=False):
+    """按页面口径写数值：两位小数固定两位，否则千分位并最多四位小数；正差值带加号。"""
+    text = _markdown_number(value, digits)
+    return ('+' if delta and value > 0 else '') + text
+
+
+def custom_markdown(data, *, view='delta', digits=2, show_pairing=True, show_server=True):
+    """把自选运行页写成 GFM 表格：列顺序同页面，基准行只作参照，同列最优加粗、次优下划线；关闭基准时只写数值列。"""
+    if not show_pairing:
+        view = 'value'
+    if view not in ('delta', 'value'):
+        raise ValueError('自选视图仅支持 delta 或 value')
+    if digits not in (0, 2):
+        raise ValueError('digits 仅支持 0 或 2')
+    columns = [(scope, metric) for scope in data['scopes'] for metric in data['metrics']]
+    if not columns:
+        raise ValueError('所选运行没有可并排的预测步指标')
+    fixed = [name for name in CUSTOM_MARKDOWN_COLUMNS if (show_pairing or name not in ('角色', '配对')) and (show_server or name != '服务器')]
+    header = list(fixed) + [_markdown_text(f'{_custom_scope_label(scope)} {_custom_metric_label(metric, view)}') for scope, metric in columns]
+    # 与页面 customRanks 同源：基准行只作参照，最优加粗、次优下划线，并列同样标。
+    marks = []
+    for scope, metric in columns:
+        ladder = sorted({value for row in data['runs'] if not row['baseline'] for value in [_custom_cell_value(row, scope, metric, view)] if type(value) in (int, float) and math.isfinite(value)})
+        cell_marks = {}
+        for row in data['runs']:
+            if row['baseline']:
+                continue
+            value = _custom_cell_value(row, scope, metric, view)
+            if type(value) not in (int, float) or not math.isfinite(value):
+                continue
+            if ladder and value == ladder[0]:
+                cell_marks[row['run_id']] = 'best'
+            elif len(ladder) > 1 and value == ladder[1]:
+                cell_marks[row['run_id']] = 'second'
+        marks.append(cell_marks)
+    rows = ['| ' + ' | '.join(header) + ' |', '| ' + ' | '.join('---' for _ in header) + ' |']
+    for row in data['runs']:
+        gaps = [scope for scope in data['scopes'] if not row['values'].get(scope)]
+        pair = '—' if row['baseline'] else ('基础条件一致' if row['paired'] else row['pair_reason'] or '—')
+        if gaps:
+            pair += '；缺 ' + '、'.join(_custom_scope_label(scope) for scope in gaps)
+        seed = '—' if row['seed'] is None else str(row['seed'])
+        if row['duplicate_seed']:
+            seed += '（同 seed 多条）'
+        window = f"输入 {row['input_len'] if row['input_len'] is not None else '—'} / 输出 {row['output_len'] if row['output_len'] is not None else '—'}"
+        cells_all = {
+            '运行': _markdown_text(row['run_id']),
+            '角色': '基准' if row['baseline'] else ('候选' if row['paired'] else '未配对'),
+            'Seed': _markdown_text(seed),
+            '配对': _markdown_text(pair),
+            '数据集': _markdown_text(row['dataset'] or '—'),
+            '服务器': _markdown_text(row['server_id'] or '—'),
+            '窗口': _markdown_text(window),
+        }
+        cells = [cells_all[name] for name in fixed]
+        for index, (scope, metric) in enumerate(columns):
+            if view == 'delta' and row['baseline']:
+                cells.append('基准')
+                continue
+            value = _custom_cell_value(row, scope, metric, view)
+            if type(value) not in (int, float) or not math.isfinite(value):
+                cells.append('—')
+                continue
+            text = _markdown_text(_custom_number(value, digits, delta=view == 'delta'))
+            mark = marks[index].get(row['run_id'])
+            cells.append(f'**{text}**' if mark == 'best' else f'<u>{text}</u>' if mark == 'second' else text)
+        rows.append('| ' + ' | '.join(cells) + ' |')
+    return '\n'.join(rows) + '\n'
+
+
+def export_custom(db, *, runs=(), base=None, fmt='xlsx', view='delta', digits=2, baseline=True):
+    """导出自选运行：xlsx 分「数值」「差值」两页，csv 为长表，json 为完整自选快照，markdown 为页面 GFM 表格；关闭基准时只导数值，并省掉服务器与配对列。"""
     data = load_custom(db, runs=runs, base=base)
     if fmt == 'json':
         return json.dumps(data, ensure_ascii=False, indent=2).encode('utf-8')
-    rows = _custom_rows(data)
+    if fmt == 'markdown':
+        return custom_markdown(data, view=view, digits=digits, show_pairing=baseline, show_server=baseline).encode('utf-8')
+    rows = _custom_rows(data, show_pairing=baseline, show_server=baseline)
     if fmt == 'csv':
         import csv
         import io
@@ -301,8 +414,8 @@ def export_custom(db, *, runs=(), base=None, fmt='xlsx'):
         writer.writerows(rows)
         return ('\ufeff' + buffer.getvalue()).encode('utf-8')
     if fmt == 'xlsx':
-        return _custom_workbook(data)
-    raise ValueError('自选运行导出仅支持 xlsx、csv 或 json')
+        return _custom_workbook(data, show_pairing=baseline, show_server=baseline)
+    raise ValueError('自选运行导出仅支持 xlsx、csv、json 或 markdown')
 
 
 def _plan_sheets(plans):

@@ -5,7 +5,7 @@ const props=defineProps({list:Array, current:String})
 defineEmits(['openTask'])
 const title=p=>p.name||p.proc||p.comm||p.entry||'未知进程'
 const tone=p=>props.current&&p.user?props.current===p.user?'proc-mine':'proc-other':''
-// 元素被省略号截断时才需要悬停补全文；未截断视为已直接可见。
+// 元素被截断时才需要悬停补全文；进程名按行内换行直接显示，未截断即视为已可见。
 const clipped=node=>!!node&&node.scrollWidth>node.clientWidth+1
 // 悬停只补被截断的完整文本和额外证据；用户名、PID、GPU 已直接显示，不再无条件重复。
 const hint=(el,p)=>{

@@ -35,6 +35,35 @@ class Plan:
     """ 是否纳入准确率对比导出；默认 True，性能优化等不比较预测精度的计划可设为 False。 """
 
 
+@dataclass(frozen=True)
+class ResultView:
+    """一条已保存的成果视图：结果页取数状态、展示设置与论文图表归属。"""
+
+    view_id: str
+    """ 全局唯一的视图编号；用于地址栏 view_id 参数和接口定位，仅含字母、数字、点、下划线和连字符。 """
+
+    title: str
+    """ 视图的展示标题，可在保存后修改。 """
+
+    draft_ref: str = ''
+    """ 对应 draft.md 的图表编号或章节定位，如「5.3 节图 3」；空串表示尚未对应图表，非空时全库唯一。 """
+
+    source_kind: str = 'board'
+    """ board 表示结果页可按 query 回放取数；script 表示只登记脚本和证据路径，不保证看板能出数。 """
+
+    query: dict = field(default_factory=dict)
+    """ 结果页地址栏参数白名单快照，回放时直接还原当前查看方式；空字典表示尚未记录取数状态。 """
+
+    presentation: dict = field(default_factory=dict)
+    """ 不随地址栏保存的展示设置，如画图指标与图型；空字典表示沿用页面默认。 """
+
+    provenance: dict = field(default_factory=dict)
+    """ 脚本、证据、预览与快照的仓库相对路径，以及保存时的运行引用摘要；空字典表示尚未登记出处。 """
+
+    note: str = ''
+    """ 研究者备注，用于说明口径限制或复现注意事项；空串表示没有备注。 """
+
+
 class BoardStatus(str, Enum):
     """看板状态全集。执行阶段直接采用原件中的字符串，不接受状态别名或中文名称作为输入。
 

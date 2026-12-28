@@ -21,6 +21,7 @@ from ..failures import failure_reviews, failure_rows
 from ..models import STATUS_LABELS, Plan
 from ..plan_store import change_links, create_plan, edit_plan, select_plans
 from ..queue import edit_queue, list_queue
+from ..result_view_store import metrics_digest, save_result_view, select_result_views
 from ..servers import SERVERS, remote_command, ssh_connection
 from ..task_store import REPO, connect, contained, read_snapshot, select_tasks
 
@@ -232,7 +233,24 @@ def board_data(db):
         task['prepared_server_ids'] = list(control['specs'].get(task['task_id'], {}).get('targets', {}))
         task['controller_handoff'] = task['task_id'] in control['handoffs']
     failures = failure_rows(tasks, control['dispatches'], failure_reviews(db))
-    return dict(tasks=tasks, plans=plans, queue=[t['task_id'] for t in queue], servers=servers, logins=server_logins(), server_rules=server_rules(), status_labels=STATUS_LABELS, dispatches=control['dispatches'], failures=failures)
+    views = select_result_views(db)
+    by_run = {run['run_id']: run for task in tasks for run in task['runs']}
+    for view in views:
+        view['missing_runs'] = [run_id for run_id in view['run_ids'] if run_id not in by_run]
+        changed = []
+        for entry in view['provenance'].get('saved_runs') or []:
+            current = by_run.get(entry['run_id'])
+            if current is None:
+                continue
+            notes = []
+            if entry.get('saved_status') and entry['saved_status'] != current.get('status'):
+                notes.append('状态由 ' + entry['saved_status'] + ' 变为 ' + str(current.get('status')))
+            if entry.get('metrics_sha256') is not None and metrics_digest(current.get('metrics')) != entry['metrics_sha256']:
+                notes.append('指标已更新')
+            if notes:
+                changed.append(dict(run_id=entry['run_id'], reason='、'.join(notes)))
+        view['changed_runs'] = changed
+    return dict(tasks=tasks, plans=plans, queue=[t['task_id'] for t in queue], servers=servers, logins=server_logins(), server_rules=server_rules(), status_labels=STATUS_LABELS, dispatches=control['dispatches'], failures=failures, result_views=views)
 
 
 def server_logins():
@@ -394,6 +412,11 @@ def markdown_sort(params):
 def export_download(db, params):
     """按页面当前筛选在服务端生成一份对比产物，返回文件名、响应类型与字节；口径与页面矩阵共用同一份数据加载。"""
     from ..comparison import export_markdown, export_results
+    view_id = (params.get('view_id') or [''])[0]
+    if view_id and view_id not in {view['view_id'] for view in select_result_views(db)}:
+        raise ValueError('成果视图不存在：' + view_id)
+    def tagged(name):
+        return 'view-' + view_id + '-' + name if view_id else name
     mode = (params.get('mode') or ['plan'])[0]
     if mode not in ('plan', 'all', 'custom'):
         raise ValueError('导出模式仅支持 plan、all 或 custom')
@@ -406,7 +429,7 @@ def export_download(db, params):
         if not runs:
             raise ValueError('自选运行导出需要先选择运行')
         payload = export_custom(db, runs=runs, base=(params.get('base') or [''])[0], fmt=kind)
-        return (f'custom-{len(runs)}-runs.{kind}', EXPORT_TYPES[kind], payload)
+        return (tagged(f'custom-{len(runs)}-runs.{kind}'), EXPORT_TYPES[kind], payload)
     if fmt not in EXPORT_ARTIFACTS and fmt != 'markdown':
         raise ValueError('导出格式仅支持：' + '、'.join([*EXPORT_ARTIFACTS, 'markdown']))
     plans = plan_scope(params) if mode == 'all' else [value for value in params.get('plan', []) if value]
@@ -421,7 +444,7 @@ def export_download(db, params):
         if digits not in ('0', '2'):
             raise ValueError('digits 仅支持 0 或 2')
         text = export_markdown(db, mode=mode, servers=params.get('server', []), datasets=dataset_scope(params), models=model_scope(params), horizon=horizon, plans=plans, baselines=baseline_scope(params), sort=markdown_sort(params), digits=int(digits))
-        return (f'markdown-{label}-{scope}.md', EXPORT_TYPES['md'], text.encode('utf-8'))
+        return (tagged(f'markdown-{label}-{scope}.md'), EXPORT_TYPES['md'], text.encode('utf-8'))
     kind, single_sheet, name = EXPORT_ARTIFACTS[fmt]
     extras = ['json'] if fmt == 'json' else []
     with tempfile.TemporaryDirectory(prefix='board-export-') as folder:
@@ -429,7 +452,7 @@ def export_download(db, params):
         export_results(db, report, kind, servers=params.get('server', []), datasets=dataset_scope(params), models=model_scope(params), horizon=horizon, plans=plans, single_sheet=single_sheet, extras=extras, baselines=baseline_scope(params))
         payload = (report / name).read_bytes()
     suffix = Path(name).suffix
-    return (f'{fmt}-{label}-{scope}{suffix}', EXPORT_TYPES[suffix[1:]], payload)
+    return (tagged(f'{fmt}-{label}-{scope}{suffix}'), EXPORT_TYPES[suffix[1:]], payload)
 
 
 def repo_size(server):

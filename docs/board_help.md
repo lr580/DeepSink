@@ -140,14 +140,54 @@ flowchart TB
 
 ## 实验结果
 
-### 四种查看方式
+### 五种查看方式
 
 - [按计划看](/#results?mode=plan)适合核对一组实验。选择参与对比的计划、数据集和预测步，搜索矩阵行标签。点指标表头排序，点**指标数字**展开来源，再点 `run_id` 查看该次运行。要按模型或 Seed 精确筛任务，可从[实验任务](/#tasks)进入。
 - [跨计划总表](/#results?mode=all)按勾选的计划合并，共享运行只计一次。可按服务器、数据集和预测步筛选。想只看少量计划，先「清空」再勾选。
 - [运行记录](/#results?mode=runs)逐次列出任务（含模型与运行编号）、数据集、状态、轮次、服务器、开始时间、结束时间、耗时与 overall MAE/MAPE/RMSE，包括缺指标的运行。开始时间取运行状态文件登记的值；结束时间优先取日志登记的真实收尾时刻（审计完成时间或状态文件最后更新时间），取不到才退回看板记录时间，用于估算耗时；任一端缺失就显示「—」。按服务器、数据集、模型、状态和开始时间范围筛选，状态同样按显示文案合并，「已完成」同时命中 `completed` 与 `audit_passed`。搜索任务名或运行编号，点任务名查看详情；点表头排序，排序列与方向写进地址栏；表格一屏放不下时可「全屏查看」，地址栏带 `full=1`。
+- [成果视图](/#results?mode=views)列出已保存的取数状态，一条视图可对应 draft.md 的一张图表。[成果视图怎么保存和回放](#成果视图怎么保存和回放)
 - [自选运行](/#results?mode=custom)适合指定基准，逐个预测步比较差值。[自选运行怎么算差值](#自选运行怎么算差值)
 
 Overall 取运行记录中的总体指标，Horizon 3 取第 3 个预测步。切换预测步后，覆盖数和待补项可能改变。MAPE 在库中按比例保存，界面以百分数显示。
+
+### 成果视图怎么保存和回放
+
+1. 在「按计划看」「跨计划总表」或「自选运行」调好范围、预测步、基准与数值/差值切换，点**保存为成果视图**。填视图编号、标题和图表定位（如「5.3 节图 3」），可补生成脚本、证据原件、预览图路径和备注。图表定位非空时全库唯一，直接实现「一张图表对应一条视图」。
+2. 保存的是取数口径，不冻结当前数值。任务库重扫后按最近采样回放，和复制链接一样以当前任务库为准；想固定某一版数值，用「自选运行」的 CSV 或 JSON 导出另存证据文件，把路径登记到视图的冻结快照。
+3. 在「成果视图」页签点**打开**，地址栏带上 `view_id`，页面按保存时的状态还原；之后改动筛选不会清除这个标记，页头按钮变为**更新成果视图**，提交即把口径改成当前状态。页签里可编辑标题、图表定位、备注与出处，也可存为副本或删除。
+4. 看板视图由结果页出数；脚本视图只登记生成脚本、证据和预览图的路径，点路径可在看板内打开，不在结果页出数。图 4、图 5 这类需要验证诊断数组或重建参考序列的图表属于这一类，复现命令见 `latex/figures/README.md`。
+5. 列表标出引用运行数量。运行不再登记在当前任务库时显示「引用运行已不在任务库」；保存时的状态或指标摘要与当前任务库不一致时显示具体运行和变化原因，供核对是否要更新口径。指标随重扫变化属于正常回放，不视为引用失效。
+6. 已载入视图时点「导出」，文件名带 `view-<视图编号>-` 前缀，便于把产物和口径对上；非视图状态导出沿用原文件名。脚本型视图在列表里可点「预览」直接看 PNG/JPEG 预览图，点路径打开生成脚本、证据 JSON 或 PDF。
+
+### 图表与视图对照
+
+下面按[中文主稿](/files/latex/draft.md)的图表顺序给出建议登记内容，逐条在「成果视图」页签新建即可；视图编号可自定，图表定位非空时全库唯一。脚本与证据路径都相对于研究工作区，复现命令见 `latex/figures/README.md`。
+
+- 表 1「数据集统计信息」（5.1 节）
+  - 建议编号 `tab1-datasets`，图表定位「5.1 节表 1」，脚本视图。
+  - 数值来自 LargeST 公开统计，没有本机运行；备注写明是公开数据集描述，不参与准确率对比。
+- 表 2「四个数据集上的整体测试误差」（5.2 节）
+  - 建议编号 `tab2-overall`，图表定位「5.2 节表 2」，看板视图。
+  - 在「按计划看」或「跨计划总表」选 Overall、勾选 LargeST 文献基准模型后保存；这是少数可以直接由结果页取数的图表。
+- 图 1「查询窗口与检索到的历史窗口」（1 节）
+  - 建议编号 `fig1-cases`，图表定位「1 节图 1」，脚本视图。
+  - 生成脚本 `latex/figures/fig1/plot_fig1.py`，证据 `latex/figures/fig1/fig1_largest_retrieval.json`，预览 `latex/figures/fig1/fig1_largest_divergence.png`。
+- 图 2「RAMFlow 整体框架」（4.1 节）
+  - 建议编号 `fig2-framework`，图表定位「4.1 节图 2」，脚本视图。
+  - 生成脚本 `latex/figures/fig2/build_fig2_v8.9.mjs`，预览 `latex/figures/fig2/ramflow_framework_fig2_v8.9.png`；曲线与权重均为示意。
+- 图 3「RAMFlow 与消融变体在 SD 上的整体测试误差」（5.3 节）
+  - 建议编号 `fig3-sd-ablation`，图表定位「5.3 节图 3」，脚本视图。
+  - 生成脚本 `latex/figures/fig3/plot_fig3.py`，证据 `docs/experiments/evidence/2026-12-20/plan_review/analysis.json`，预览 `latex/figures/fig3/fig3_sd_ablation.png`。
+  - 配对原值可在「自选运行」核对 seed 43 的完整模型与各变体；若要把那条取数状态固定下来，另存一条不带图表定位的看板视图。
+- 图 4「SD 验证集上的残差校正效果」（5.4 节）
+  - 建议编号 `fig4-sd-validation`，图表定位「5.4 节图 4」，脚本视图。
+  - 生成脚本 `latex/figures/fig4/plot_fig4.py`，证据 `docs/experiments/evidence/2026-12-20/paper_validation/sd_validation.json`，预览 `latex/figures/fig4/fig4_sd_validation.png`。
+- 图 5「图 1 两站在查询日的预测与参考序列」（5.4 节）
+  - 建议编号 `fig5-sd-query`，图表定位「5.4 节图 5」，脚本视图。
+  - 生成脚本 `latex/figures/fig5/plot_fig5.py`，证据 `docs/experiments/evidence/2026-12-20/paper_validation/sd_fig1_query.json`，预览 `latex/figures/fig5/fig5_sd_query.png`。
+- 图 6「检索参数对验证 MAE 的影响」（5.5 节）
+  - 建议编号 `fig6-sensitivity`，图表定位「5.5 节图 6」，脚本视图。
+  - 生成脚本 `latex/figures/fig6/plot_fig6.py`，证据 `docs/experiments/evidence/2026-12-20/paper_validation/validation_minima.json` 与 `docs/experiments/evidence/2026-12-21/paper_matrix/validation.json`，预览 `latex/figures/fig6/fig6_sensitivity.png`。
 
 ### 覆盖和待补项
 

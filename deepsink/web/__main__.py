@@ -14,12 +14,13 @@ from .. import DEFAULT_DB, config
 from ..controller import Controller, dispatch_preview
 from ..failures import review_failure
 from ..servers import SERVERS
-from .service import Sync, baseline_set, board_data, comparison_data, export_download, live_server, queue_change, run_curves, save_plan
+from .service import Sync, baseline_set, board_data, comparison_data, export_download, live_server, queue_change, run_curves, save_plan, save_result_view
 
 DEV_ORIGINS = {'http://127.0.0.1:5173', 'http://localhost:5173'}
 """ 允许写请求的开发代理来源；只放行本机 5173（vite），其它来源仍按同源校验拒绝。 """
 
-TEXT_TYPES = {'.md': 'text/plain; charset=utf-8', '.txt': 'text/plain; charset=utf-8', '.log': 'text/plain; charset=utf-8', '.csv': 'text/plain; charset=utf-8', '.py': 'text/plain; charset=utf-8', '.sh': 'text/plain; charset=utf-8', '.yaml': 'text/plain; charset=utf-8', '.yml': 'text/plain; charset=utf-8', '.json': 'application/json; charset=utf-8'}
+FILE_TYPES = {'.md': 'text/plain; charset=utf-8', '.txt': 'text/plain; charset=utf-8', '.log': 'text/plain; charset=utf-8', '.csv': 'text/plain; charset=utf-8', '.py': 'text/plain; charset=utf-8', '.sh': 'text/plain; charset=utf-8', '.yaml': 'text/plain; charset=utf-8', '.yml': 'text/plain; charset=utf-8', '.json': 'application/json; charset=utf-8', '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.webp': 'image/webp', '.pdf': 'application/pdf'}
+""" 资料文件的响应类型；图片与 PDF 供成果视图预览，其它类型仍按纯文本或下载处理。 """
 
 
 class Handler(SimpleHTTPRequestHandler):
@@ -58,7 +59,7 @@ class Handler(SimpleHTTPRequestHandler):
             return self.send_error(404)
         data = target.read_bytes()
         self.send_response(200)
-        self.send_header('Content-Type', TEXT_TYPES.get(target.suffix.lower(), 'application/octet-stream'))
+        self.send_header('Content-Type', FILE_TYPES.get(target.suffix.lower(), 'application/octet-stream'))
         self.send_header('Content-Length', str(len(data)))
         self.send_header('Cache-Control', 'no-store')
         self.end_headers()
@@ -129,6 +130,8 @@ class Handler(SimpleHTTPRequestHandler):
                 review_failure(self.server.db, data)
             elif self.path in ('/api/plans/create', '/api/plans/update', '/api/plans/delete'):
                 save_plan(self.server.db, self.path.rsplit('/', 1)[1], data)
+            elif self.path in ('/api/result-views/create', '/api/result-views/update', '/api/result-views/delete'):
+                save_result_view(self.server.db, self.path.rsplit('/', 1)[1], data)
             elif self.path == '/api/sync':
                 self.server.sync.start()
             elif self.path == '/api/controller':

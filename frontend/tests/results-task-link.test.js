@@ -50,3 +50,11 @@ test('任务详情对比入口只显示前 3 项并给省略号，展开后可�
     await server.close()
   }
 })
+
+test('成果视图页签的地址栏状态不会被回放成按计划看', async () => {
+  const source = await readFile(new URL('../src/Results.vue',import.meta.url),'utf8')
+  assert.match(source,/next\.mode==='views'\?'views':'plan'/)
+  assert.match(source,/mode\.value==='views'\?\{mode:'views'\}/)
+  assert.match(source,/<template v-if="mode==='views'"><ResultViews/)
+  assert.match(source,/@click="mode='views'">成果视图<\/button>/)
+})

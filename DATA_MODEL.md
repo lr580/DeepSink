@@ -369,3 +369,13 @@ GLA 的 `pause_resume_20261208.json` 就在上述 manifest 同目录。真实字
 结果对比由 `comparison.py` 实现，统一使用 `export --format comparison`，默认生成对比 Excel、兼容 CSV 和来源 JSON；`--comparison-format` 可改为 CSV 或 LaTeX。结果 CSV 遵循底层库列顺序 `model,dataset,mae,mape,rmse,split,inLen,outLen,tags,horizon,source`。每次导出只取一个指标范围，默认 overall，`--horizon N` 指定单步；MAPE 乘100，overall 的 horizon 留空，h3/6/12 写3/6/12。`source` 及附带来源文件保留任务、执行、原指标路径。以上 SD 示例的 overall 三项为18.1980、12.1188、30.8417，属于单seed结果，不能冒充多seed均值。对比表复用独立结果库的展示逻辑，各 seed、执行机和运行分别保留。
 
 `--plan` 接受多个计划编号，经 `plan_tasks` 取关联任务，并与其他筛选取交集。Excel 每个计划一张 sheet，共享基准在各组复用，`sources.json` 保存 plan_id 到 sheet 名及结果来源的对应。兼容 CSV 和 LaTeX 输出使用任务并集，同一运行只保留一份。
+
+## 12. 成果视图是研究者登记的取数定义
+
+上一节说的是查询输出不是新实体；成果视图是例外，它是研究者人工保存的定义，不是从任务和运行派生的结果。表 `result_views` 由 `result_view_store.py` 维护，随任务库的写事务幂等建表。
+
+- `view_id`、`title`、`draft_ref`、`source_kind`、`note`：编号用于地址栏的 `view_id` 参数；`draft_ref` 是对 draft.md 图表的定位，非空时由唯一索引保证一张图表只对应一条视图；`source_kind=script` 表示只登记出处路径。
+- `query`、`presentation`、`provenance`：JSON 文本。前者是结果页地址栏参数白名单，回放时直接还原查看方式；中者留给不进地址栏的画图设置；后者登记生成脚本、证据、预览、冻结快照的仓库相对路径，以及保存时的运行引用摘要。写入前校验白名单、路径边界、自选运行集合与基准是否仍在任务库。
+- `created_at`、`updated_at`：人工修改时间，与采样时间分别展示；更新和删除按 `updated_at` 做版本校验，避免另一窗口的修改被覆盖。
+
+视图只登记口径，不冻结指标数值：回放得到的是最近采样的结果。引用运行不在当前任务库时由看板数据附带缺失清单，页面提示核对，任务、运行、控制器和 worker 都不依赖这张表。

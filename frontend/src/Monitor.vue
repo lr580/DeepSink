@@ -26,12 +26,6 @@ const ratio=(used,total)=>total>0?Math.min(1,Math.max(0,used/total)):0
 const fill=value=>'hsl('+(value<0.5?140-180*value:50-100*(value-0.5))+' 62% 40%)'
 const firstGpu=p=>p.gpus?.length?p.gpus[0]:99
 const sorted=list=>[...list].sort((a,b)=>(b.training?1:0)-(a.training?1:0)||firstGpu(a)-firstGpu(b)||a.pid-b.pid)
-// 其他进程按服务器展示顺序分组：新服在前、老服在后，同服按 GPU 编号升序，无 GPU 排后，再按 PID。
-const hostRank=id=>{const keys=Object.keys(props.live);const index=keys.indexOf(id);return index<0?keys.length:index}
-const gpuKey=p=>p.gpus?.length?Math.min(...p.gpus):99
-const procName=p=>p.name||p.proc||p.comm||p.entry||'未知进程'
-const rows=computed(()=>Object.entries(props.live).flatMap(([host,s])=>(s.processes||[]).map(p=>({...p,host,stale:!!s.error}))))
-const other=computed(()=>[...rows.value.filter(p=>!p.training)].sort((a,b)=>hostRank(a.host)-hostRank(b.host)||gpuKey(a)-gpuKey(b)||a.pid-b.pid))
 const byHost=computed(()=>Object.fromEntries(Object.entries(props.live).map(([host,s])=>[host,{list:sorted(s.processes||[]),stale:!!s.error}])))
 const gpuProcs=(id,g)=>byHost.value[id].list.filter(p=>p.gpus?.includes(g))
 const gpuUsers=(id,g)=>[...new Set(gpuProcs(id,g).map(p=>p.user||'未知'))]
@@ -54,5 +48,4 @@ const freeCount=s=>freeGpu(s).length
 <details v-if="s.error" class="warn"><summary>错误详情</summary><pre>{{s.error}}</pre></details>
 <footer v-if="!s.sampled_at"><Radio :size="13"/>{{s.loading?'正在连接服务器':'暂无现场数据'}}</footer></article></div>
 <slot/>
-<details v-if="other.length&&!full" class="other"><summary>其他 GPU 计算进程（{{other.length}}）</summary><p v-for="p in other" :key="p.host+p.pid">{{hosts[p.host]}} · GPU {{p.gpus.join(', ')||'—'}} · PID {{p.pid}} · 用户名 {{p.user||'—'}} · 进程名 {{procName(p)}}{{p.stale?' · 上次采样':''}}</p></details>
 </template>

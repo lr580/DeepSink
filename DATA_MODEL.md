@@ -374,7 +374,7 @@ GLA 的 `pause_resume_20261208.json` 就在上述 manifest 同目录。真实字
 
 上一节说的是查询输出不是新实体；成果视图是例外，它是研究者人工保存的定义，不是从任务和运行派生的结果。表 `result_views` 由 `result_view_store.py` 维护，随任务库的写事务幂等建表。
 
-- `view_id`、`title`、`draft_ref`、`source_kind`、`note`：编号用于地址栏的 `view_id` 参数；`draft_ref` 是对 draft.md 图表的定位，非空时由唯一索引保证一张图表只对应一条视图；`source_kind=script` 表示只登记出处路径。
+- `view_id`、`title`、`draft_ref`、`source_kind`、`note`：编号用于地址栏的 `view_id` 参数；`draft_ref` 是对 draft.md 图表的定位，非空时由唯一索引保证一张图表只对应一条视图；`source_kind=script` 表示登记生成脚本、证据与预览图等出处路径，不影响视图能否按 `query` 回放。
 - `query`、`presentation`、`provenance`：JSON 文本。前者是结果页地址栏参数白名单，回放时直接还原查看方式；中者留给不进地址栏的画图设置；后者登记生成脚本、证据、预览、冻结快照的仓库相对路径，以及保存时的运行引用摘要。写入前校验白名单、路径边界、自选运行集合与基准是否仍在任务库。
 - `created_at`、`updated_at`：人工修改时间，与采样时间分别展示；更新和删除按 `updated_at` 做版本校验，避免另一窗口的修改被覆盖。
 

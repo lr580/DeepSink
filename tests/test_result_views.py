@@ -125,10 +125,10 @@ class ResultViewTests(unittest.TestCase):
         self.create()
         params = {'mode': ['custom'], 'format': ['json'], 'runs': ['run-a']}
         name, media, data = export_download(self.db, params)
-        self.assertEqual((name, media), ('custom-1-runs.json', 'application/json; charset=utf-8'))
+        self.assertEqual((name, media), ('custom-1-runs-overall-matrix-value.json', 'application/json; charset=utf-8'))
         self.assertEqual(json.loads(data)['mode'], 'custom')
         tagged, _, _ = export_download(self.db, dict(params, view_id=['fig3-sd']))
-        self.assertEqual(tagged, 'view-fig3-sd-custom-1-runs.json')
+        self.assertEqual(tagged, 'view-fig3-sd-custom-1-runs-overall-matrix-value.json')
         with self.assertRaisesRegex(ValueError, '成果视图不存在'):
             export_download(self.db, dict(params, view_id=['missing']))
 

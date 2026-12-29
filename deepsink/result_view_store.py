@@ -23,7 +23,7 @@ SCHEMA = (
 VIEW_FIELDS = tuple(item.name for item in dataclass_fields(ResultView) if item.name != 'view_id')
 """ 创建或更新时可写的字段，与 ResultView 的数据类字段保持一致。 """
 
-QUERY_KEYS = frozenset({'mode', 'scope', 'plan', 'plans', 'runs', 'base', 'horizon', 'dataset', 'server', 'model', 'status', 'from', 'to', 'bset', 'bmodels', 'emodels', 'dsets', 'digits', 'full', 'sort', 'dir', 'custom_view', 'view_id'})
+QUERY_KEYS = frozenset({'mode', 'scope', 'plan', 'plans', 'runs', 'base', 'horizon', 'dataset', 'server', 'model', 'status', 'from', 'to', 'bset', 'bmodels', 'emodels', 'dsets', 'seeds', 'cseeds', 'digits', 'full', 'sort', 'dir', 'custom_view', 'cscope', 'cview', 'view_id'})
 """ 结果页地址栏参数白名单；保存的 query 必须能原样交给页面回放。 """
 
 PRESENTATION_KEYS = frozenset({'chart_metric', 'chart_kind'})
@@ -137,6 +137,8 @@ def _validate(fields):
             raise ValueError('query.digits 仅支持 0 或 2')
         if 'custom_view' in fields['query'] and fields['query']['custom_view'] not in ('delta', 'value'):
             raise ValueError('query.custom_view 仅支持 delta 或 value')
+        if 'cview' in fields['query'] and fields['query']['cview'] not in ('matrix', 'runs'):
+            raise ValueError('query.cview 仅支持 matrix 或 runs')
     if 'presentation' in fields:
         _mapping(fields['presentation'], 'presentation', PRESENTATION_KEYS)
     if 'provenance' in fields:

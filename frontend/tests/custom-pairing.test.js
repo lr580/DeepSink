@@ -53,7 +53,11 @@ test('摘要行先说条数再说判据分布', () => {
 
 test('自选运行默认不判配对，基准开关与窗口列决定列结构', async () => {
   const source = await readFile(new URL('../src/Results.vue',import.meta.url),'utf8')
-  assert.match(source, /customBaseline=ref\(q\.baseline!=null\?q\.baseline==='1':!!q\.base\)/)
+  // 基准开关只认 URL 明确的 baseline=1：裸进入、带 base 的旧视图与成果视图都按不勾选处理。
+  assert.match(source, /customBaseline=ref\(q\.baseline==='1'\)/)
+  assert.match(source, /customBaseline\.value=next\.baseline==='1'/)
+  assert.doesNotMatch(source, /!!next\.base/)
+  assert.doesNotMatch(source, /!!q\.base/)
   assert.match(source, /<th v-if="customBaseline">角色/)
   assert.match(source, /<th v-if="customBaseline">配对/)
   assert.match(source, /<th v-if="windowVariedFlag">窗口/)
@@ -75,7 +79,10 @@ test('自选运行左栏的搜索、批量与基准入口只筛候选', async ()
   assert.match(source, /!runPickSameBase\.value\|\|!customBaseline\.value\|\|sameBasePick\(\{task,run\}\)/)
   assert.doesNotMatch(source, /params\.(all|complete|sameBase)=/)
   // 截断显式化、全选确认、滚动不跳位（列表不再把已选排到最前）。
-  assert.match(source, /共 \{\{runOptionsTotal\}\} 条，已显示前 \{\{RUN_PAGE\}\} 条/)
+  // 默认全部展示、不静默截断；条数很大时只给缩小范围的提示。
+  assert.match(source, /const runOptions=computed\(\(\)=>runOptionsAll\.value\)/)
+  assert.doesNotMatch(source, /runOptionsAll\.value\.slice\(/)
+  assert.match(source, /v-if="runOptionsTotal>LIST_HINT">共 \{\{runOptionsTotal\}\} 条，可用搜索或筛选缩小/)
   assert.match(source, /additions\.length>20&&!window\.confirm/)
   assert.doesNotMatch(source, /\.sort\(\(a,b\)=>Number\(customRuns\.value\.includes/)
   // 基准入口挂在启用开关上，被移出时给提示而不是静默回落。
@@ -90,6 +97,9 @@ test('自选运行左栏的搜索、批量与基准入口只筛候选', async ()
   assert.match(source, /event\.shiftKey\?64:16/)
   assert.match(source, /@keydown="keyboardPlanWidth"/)
   assert.doesNotMatch(source, /调整计划栏宽度/)
+  // 自选运行页头不再保留「N 条运行 · 只看数值」这行摘要。
+  assert.doesNotMatch(source, /条运行\{\{customBaseline\?/)
+  assert.doesNotMatch(source, /只看数值，不判配对/)
 })
 
 test('运行记录不再把轮次、服务器与结果做成列', async () => {

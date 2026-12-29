@@ -18,8 +18,10 @@ test('实验结果行来源去重出对应任务', () => {
 
 test('结果矩阵 Model 单元格接上任务跳转与宽卡片候选弹窗', async () => {
   const source = await readFile(new URL('../src/Results.vue',import.meta.url),'utf8')
-  assert.match(source,/l==='Model'&&rowTasks\.get\(r\)\?\.length/)
-  assert.match(source,/@click="openRowTask\(r\)"/)
+  // Model 单元格的跳转由共用矩阵组件渲染，任务候选弹窗仍留在结果页。
+  const matrix = await readFile(new URL('../src/ComparisonMatrix.vue',import.meta.url),'utf8')
+  assert.match(matrix,/l==='Model'&&row\.clickable/)
+  assert.match(matrix,/\$emit\('model',row\)/)
   assert.match(source,/<Modal v-if="rowPicker"/)
   assert.match(source,/class="task-pick-list"/)
   assert.match(source,/watch\(\[\(\)=>props\.revision,\(\)=>props\.initialQuery\]/)

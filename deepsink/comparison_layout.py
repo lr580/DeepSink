@@ -88,8 +88,13 @@ def single_sheet_rules(groups):
     return factors, next(iter(declared)) if len(declared) == 1 else ()
 
 
-def comparison_view(results, rows, factors, seeds, *, single_sheet=False):
-    """每个数据集占一组指标列；重复数据先按种子再按运行拆开。"""
+def comparison_view(results, rows, factors, seeds, *, single_sheet=False, merge_duplicates=False):
+    """每个数据集占一组指标列；重复数据先按种子再按运行拆开。
+
+    merge_duplicates 供自选运行复用同一套透视：同一执行机、同一 seed 的多条取均值并记 n，
+    跨机不并入均值而是按执行机单独成行并标记混机（由调用方排除在最优/次优之外）。
+    返回行标签、数值矩阵、逐格来源和行元数据；行元数据记录来源类型、是否混机与每格样本数。
+    """
     import pandas as pd
     schemes = defaultdict(lambda: defaultdict(list))
     for result, row in zip(results, rows):
@@ -101,8 +106,74 @@ def comparison_view(results, rows, factors, seeds, *, single_sheet=False):
         private_run = row['run_id'] if not row.get('condition') or None in values else None
         scheme = (row['model'], row.get('condition'), *values, private_run)
         schemes[scheme][row['dataset']].append((row, result.evaluateResult))
+    return _merged_view(schemes, rows, factors, seeds) if merge_duplicates else _expanded_view(schemes, rows, factors, seeds, single_sheet)
 
-    labels, records, sources = [], [], []
+
+def _metrics_mean(entries):
+    """同一格里多条运行的三项指标取均值；没有可用数值时留空（差值视图里基准行没有差值）。"""
+    scored = [score for _, score in entries if score is not None]
+    return ({metric: mean([getattr(score, metric.lower()) for score in scored]) for metric in ('MAE', 'MAPE', 'RMSE')} if scored else None), len(scored)
+
+
+def _merged_view(schemes, rows, factors, seeds):
+    """自选运行的合并透视：同机同 seed 取均值，跨机单独成行；文献基准行不参与混机判定。"""
+    import pandas as pd
+    labels, records, sources, meta = [], [], [], []
+    metrics = ('MAE', 'MAPE', 'RMSE')
+    show_seed = show_server = False
+    for scheme, datasets in schemes.items():
+        own = [(row, score) for entries in datasets.values() for row, score in entries if row.get('origin') != 'baseline']
+        servers = {row.get('server_id') for row, _ in own}
+        mixed = len(servers) > 1
+        # 同一数据集出现多个 seed 时按 seed 分行；只在每个数据集各有一个 seed 时横向并排。
+        seed_split = any(len({row['seed'] for row, _ in entries}) > 1 for entries in datasets.values())
+        show_seed |= seed_split
+        show_server |= mixed
+        lines = defaultdict(lambda: defaultdict(list))
+        for dataset, entries in datasets.items():
+            buckets = defaultdict(list)
+            for row, score in entries:
+                key = ('baseline', row.get('run_id'), None) if row.get('origin') == 'baseline' else ('own', row['seed'], row.get('server_id'))
+                buckets[key].append((row, score))
+            for (kind, seed, server), group in buckets.items():
+                lines[(kind, seed if seed_split else None, server if mixed else None)][dataset].extend(group)
+        for (kind, seed, server), cells in lines.items():
+            label = dict(zip(('Model', 'Condition', *factors), scheme[:-1]))
+            label['Seed'] = seed if kind == 'own' else None
+            label['Server'] = server
+            label['run_id'] = None
+            record, counts = {}, {}
+            for dataset, entries in cells.items():
+                values, count = _metrics_mean(entries)
+                counts[dataset] = count
+                for metric in metrics:
+                    record[dataset, metric] = None if values is None else values[metric]
+                record[dataset, 'n'] = count
+            labels.append(label)
+            records.append(record)
+            sources.append({dataset: [row for row, _ in entries] for dataset, entries in cells.items()})
+            meta.append(dict(origin='baseline' if kind == 'baseline' else 'own', mixed=mixed, n=counts))
+    row_labels = pd.DataFrame(labels, dtype=object)
+    if not show_seed:
+        row_labels.drop(columns='Seed', inplace=True)
+    if not show_server:
+        row_labels.drop(columns='Server', inplace=True)
+    if row_labels['run_id'].isna().all():
+        row_labels.drop(columns='run_id', inplace=True)
+    row_labels.sort_values(list(row_labels.columns), kind='stable', na_position='last', inplace=True)
+    datasets = ordered_datasets(row['dataset'] for row in rows)
+    # 只有确实出现同格重复时才补 n 列，单条运行的行保持与按计划看相同的列数。
+    stats = [*metrics] + (['n'] if any(count > 1 for record in meta for count in (record['n'] or {}).values()) else [])
+    columns = pd.MultiIndex.from_product([datasets, stats], names=['dataset', 'metric'])
+    view = pd.DataFrame(records).reindex(index=row_labels.index, columns=columns)
+    order = list(row_labels.index)
+    return view, row_labels, [sources[index] for index in order], [meta[index] for index in order]
+
+
+def _expanded_view(schemes, rows, factors, seeds, single_sheet):
+    """按计划看的逐运行展开：声明过的完整种子组给均值、标准差和 n，其余逐运行并排。"""
+    import pandas as pd
+    labels, records, sources, meta = [], [], [], []
     metrics = ('MAE', 'MAPE', 'RMSE')
     show_seed = False
     for scheme, datasets in schemes.items():
@@ -142,9 +213,11 @@ def comparison_view(results, rows, factors, seeds, *, single_sheet=False):
             labels.append(label)
             records.append(record)
             sources.append({dataset: [row for row, _ in entries] for dataset, entries in cells.items()})
+            meta.append(dict(origin='own', mixed=False, n=None))
     row_labels = pd.DataFrame(labels, dtype=object)
-    # 只有存在同格重复或部分种子汇总时才呈现种子列；横向并排允许种子不同。
-    if not show_seed and not (seeds and row_labels['Seed'].notna().any()):
+    # 只剩一个 seed（例如按 seed 筛完只剩一种）时 Seed 列不占位；多个 seed 或部分行没有 seed 时保留。
+    distinct = set(row_labels['Seed'].dropna())
+    if not distinct or (len(distinct) == 1 and not row_labels['Seed'].isna().any()):
         row_labels.drop(columns='Seed', inplace=True)
     if row_labels['run_id'].isna().all():
         row_labels.drop(columns='run_id', inplace=True)
@@ -153,4 +226,5 @@ def comparison_view(results, rows, factors, seeds, *, single_sheet=False):
     stats = (*metrics, *(metric + ' SD' for metric in metrics), 'n') if seeds else metrics
     columns = pd.MultiIndex.from_product([datasets, stats], names=['dataset', 'metric'])
     view = pd.DataFrame(records).reindex(index=row_labels.index, columns=columns)
-    return view, row_labels, [sources[index] for index in row_labels.index]
+    order = list(row_labels.index)
+    return view, row_labels, [sources[index] for index in order], [meta[index] for index in order]

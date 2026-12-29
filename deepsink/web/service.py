@@ -14,7 +14,7 @@ from .. import DEFAULT_DB
 from .. import config
 from ..baselines import baseline_data as read_baselines
 from ..baselines import baseline_selection, extend_results
-from ..comparison import export_custom, load_comparison, load_custom, merged_view, plan_coverage
+from ..comparison import export_custom, load_comparison, load_custom_view, merged_view, plan_coverage
 from ..comparison_layout import comparison_view, plan_rules
 from ..dispatch_store import control_data
 from ..failures import failure_reviews, failure_rows
@@ -316,7 +316,16 @@ def plan_scope(params):
 
 def model_scope(params):
     """读取页面勾选的实验模型；用逗号分隔可一次传多个，空列表表示不筛自有运行。"""
-    return list(dict.fromkeys(part for value in params.get('model', []) for part in value.split(',') if part))
+    return list(dict.fromkeys(part for key in ('models', 'model') for value in params.get(key, []) for part in value.split(',') if part))
+
+
+def seed_scope(params):
+    """读取页面勾选的 seed；默认空表示不筛，用于按计划看与自选运行共用的页头下拉。"""
+    values = [part for key in ('seeds', 'seed') for value in params.get(key, []) for part in value.split(',') if part]
+    try:
+        return tuple(dict.fromkeys(int(value) for value in values))
+    except ValueError:
+        raise ValueError('seed 只支持整数')
 
 
 def dataset_scope(params):
@@ -329,9 +338,22 @@ def dataset_scope(params):
 
 
 def custom_data(db, params):
-    """读取自选运行，返回数值、配对结论与相对基准的差值；页面与自选导出共用同一份口径。"""
+    """读取自选运行，返回与按计划看同构的多数据集矩阵、逐运行明细与相对基准的差值。"""
     runs = [part for value in params.get('runs', []) for part in value.split(',') if part]
-    return load_custom(db, runs=runs, base=(params.get('base') or [''])[0])
+    view = (params.get('custom_view') or ['value'])[0]
+    if view not in ('delta', 'value'):
+        raise ValueError('自选视图仅支持 delta 或 value')
+    scope = (params.get('scope') or ['overall'])[0]
+    return load_custom_view(db, runs=runs, base=(params.get('base') or [''])[0], scope=scope, view=view, baselines=custom_baselines(params), seeds=seed_scope(params), models=model_scope(params), datasets=dataset_scope(params), servers=params.get('server', []))
+
+
+def custom_baselines(params):
+    """读取自选运行勾选的文献基准集与模型；与按计划看一样只并入本次响应，不写库。"""
+    key = (params.get('bset') or [''])[0]
+    if not key:
+        return None
+    models = [part for value in params.get('bmodels', []) for part in value.split(',') if part]
+    return key, list(dict.fromkeys(models))
 
 
 def baseline_switch(params):
@@ -350,7 +372,7 @@ def comparison_data(db, params):
     if mode == 'custom':
         return custom_data(db, params)
     ids = plan_scope(params) if mode == 'all' else params.get('plan', [])
-    data = load_comparison(db, servers=params.get('server', []), datasets=dataset_scope(params), models=model_scope(params), seeds=[int(v) for v in params.get('seed', [])], horizon=int(params.get('horizon', [-1])[0]), plans=ids)
+    data = load_comparison(db, servers=params.get('server', []), datasets=dataset_scope(params), models=model_scope(params), seeds=seed_scope(params), horizon=int(params.get('horizon', [-1])[0]), plans=ids)
     extras = dict(scope=data['scope'], coverage=data['coverage'], pending=data['pending'])
     baseline_meta = None
     baseline = baseline_scope(params)
@@ -366,15 +388,15 @@ def comparison_data(db, params):
     else:
         factors, seeds = plan_rules(data['plans'][0]) if data['plans'] else ({}, ())
         matrix = comparison_view(data['results'], data['sources'], factors, seeds)
-    view, labels, sources = matrix
+    view, labels, sources, meta = matrix
     label_rows = json.loads(labels.to_json(orient='records'))
     values = json.loads(view.to_json(orient='values', double_precision=15))
     columns = [list(pair) for pair in view.columns]
     rows = []
-    for label, line, refs in zip(label_rows, values, sources):
+    for label, line, refs, info in zip(label_rows, values, sources, meta):
         items = {dataset: [dict(source) for source in entries] for dataset, entries in refs.items()}
         origin = 'baseline' if any(source.get('origin') == 'baseline' for entries in items.values() for source in entries) else 'own'
-        rows.append(dict(label=label, values=line, sources=items, origin=origin))
+        rows.append(dict(label=label, values=line, sources=items, origin=origin, mixed=bool(info.get('mixed')), n=info.get('n') or {}, note=''))
     return dict(columns=columns, rows=rows, skipped=data['skipped'], baseline=baseline_meta, **extras)
 
 
@@ -428,22 +450,23 @@ def export_download(db, params):
     fmt = (params.get('format') or ['merged'])[0]
     if mode == 'custom':
         kind = 'xlsx' if fmt in ('custom', 'plan', 'merged') else fmt
-        if kind not in ('xlsx', 'csv', 'json', 'markdown'):
-            raise ValueError('自选运行导出支持 custom、csv、json 或 markdown')
+        if kind not in ('xlsx', 'csv', 'json', 'markdown', 'latex'):
+            raise ValueError('自选运行导出支持 custom、csv、json、markdown 或 latex')
         runs = [part for value in params.get('runs', []) for part in value.split(',') if part]
         if not runs:
             raise ValueError('自选运行导出需要先选择运行')
-        if kind == 'markdown':
-            digits = (params.get('digits') or ['2'])[0]
-            if digits not in ('0', '2'):
-                raise ValueError('digits 仅支持 0 或 2')
-            view = (params.get('custom_view') or ['delta'])[0]
-            if view not in ('delta', 'value'):
-                raise ValueError('自选视图仅支持 delta 或 value')
-            payload = export_custom(db, runs=runs, base=(params.get('base') or [''])[0], fmt='markdown', view=view, digits=int(digits), baseline=baseline_switch(params))
-            return (tagged(f'custom-{len(runs)}-runs-{view if baseline_switch(params) else "value"}.md'), EXPORT_TYPES['md'], payload)
-        payload = export_custom(db, runs=runs, base=(params.get('base') or [''])[0], fmt=kind, baseline=baseline_switch(params))
-        return (tagged(f'custom-{len(runs)}-runs.{kind}'), EXPORT_TYPES[kind], payload)
+        digits = (params.get('digits') or ['2'])[0]
+        if digits not in ('0', '2'):
+            raise ValueError('digits 仅支持 0 或 2')
+        view = (params.get('custom_view') or ['value'])[0]
+        if view not in ('delta', 'value'):
+            raise ValueError('自选视图仅支持 delta 或 value')
+        layout = 'runs' if (params.get('cview') or ['matrix'])[0] == 'runs' else 'matrix'
+        scope = (params.get('scope') or ['overall'])[0]
+        payload = export_custom(db, runs=runs, base=(params.get('base') or [''])[0], fmt=kind, view=view, digits=int(digits), baseline=baseline_switch(params), scope=scope, baselines=custom_baselines(params), layout=layout, seeds=seed_scope(params), models=model_scope(params), datasets=dataset_scope(params), servers=params.get('server', []))
+        suffix = 'md' if kind == 'markdown' else 'tex' if kind == 'latex' else kind
+        effective = view if baseline_switch(params) else 'value'
+        return (tagged(f'custom-{len(runs)}-runs-{scope}-{layout}-{effective}.{suffix}'), EXPORT_TYPES[suffix], payload)
     if fmt not in EXPORT_ARTIFACTS and fmt != 'markdown':
         raise ValueError('导出格式仅支持：' + '、'.join([*EXPORT_ARTIFACTS, 'markdown']))
     plans = plan_scope(params) if mode == 'all' else [value for value in params.get('plan', []) if value]
@@ -457,13 +480,13 @@ def export_download(db, params):
         digits = (params.get('digits') or ['0'])[0]
         if digits not in ('0', '2'):
             raise ValueError('digits 仅支持 0 或 2')
-        text = export_markdown(db, mode=mode, servers=params.get('server', []), datasets=dataset_scope(params), models=model_scope(params), horizon=horizon, plans=plans, baselines=baseline_scope(params), sort=markdown_sort(params), digits=int(digits))
+        text = export_markdown(db, mode=mode, servers=params.get('server', []), datasets=dataset_scope(params), models=model_scope(params), seeds=seed_scope(params), horizon=horizon, plans=plans, baselines=baseline_scope(params), sort=markdown_sort(params), digits=int(digits))
         return (tagged(f'markdown-{label}-{scope}.md'), EXPORT_TYPES['md'], text.encode('utf-8'))
     kind, single_sheet, name = EXPORT_ARTIFACTS[fmt]
     extras = ['json'] if fmt == 'json' else []
     with tempfile.TemporaryDirectory(prefix='board-export-') as folder:
         report = Path(folder) / 'report'
-        export_results(db, report, kind, servers=params.get('server', []), datasets=dataset_scope(params), models=model_scope(params), horizon=horizon, plans=plans, single_sheet=single_sheet, extras=extras, baselines=baseline_scope(params))
+        export_results(db, report, kind, servers=params.get('server', []), datasets=dataset_scope(params), models=model_scope(params), seeds=seed_scope(params), horizon=horizon, plans=plans, single_sheet=single_sheet, extras=extras, baselines=baseline_scope(params))
         payload = (report / name).read_bytes()
     suffix = Path(name).suffix
     return (tagged(f'{fmt}-{label}-{scope}{suffix}'), EXPORT_TYPES[suffix[1:]], payload)

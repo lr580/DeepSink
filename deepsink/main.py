@@ -121,6 +121,23 @@ def _register_source_commands(commands) -> None:
         cmd.add_argument('files', type=Path, nargs='*', help='扫描报告或带原件的采集包')
 
 
+def _register_review_commands(commands) -> None:
+    """待核对来源由同步落库，页面与命令读同一份记录。"""
+    review = commands.add_parser('review', help='查看并登记同步发现的待核对来源')
+    verbs = review.add_subparsers(dest='review_command', required=True)
+    for verb, description in (('list', '按状态和服务器列出来源清单'), ('resolve', '标记来源已处理'), ('reopen', '恢复为待核对')):
+        cmd = verbs.add_parser(verb, help=description)
+        _add_db_argument(cmd)
+        cmd.set_defaults(handler=_review)
+        if verb == 'list':
+            cmd.add_argument('--status', choices=['pending', 'resolved', 'all'], default='pending', help='默认只看仍待核对的来源')
+            cmd.add_argument('--server', help='只显示这台服务器的记录')
+            cmd.add_argument('--json', action='store_true')
+        else:
+            cmd.add_argument('review_id', help='review- 开头的来源编号')
+            cmd.add_argument('--note', default='', help='处理说明，写入来源记录')
+
+
 def _register_queue_commands(commands) -> None:
     """注册全局任务队列及双服资源预览。"""
     queue = commands.add_parser('queue', help='维护全局队列、查看候选 GPU')
@@ -262,6 +279,7 @@ def build_parser() -> argparse.ArgumentParser:
     commands = parser.add_subparsers(dest='command', required=True)
     _register_source_commands(commands)
     _register_plan_commands(commands)
+    _register_review_commands(commands)
     _register_queue_commands(commands)
     _register_controller_commands(commands)
     _register_launch_commands(commands)
@@ -300,7 +318,7 @@ def _import_tasks(args) -> int:
     receipts = import_tasks(args.db, packages, root=args.repo, preview=args.command == 'preview', bindings=links)
     if args.output:
         atomic_file(args.output, (json.dumps(receipts, ensure_ascii=False, indent=2, allow_nan=False) + '\n').encode('utf-8'))
-        _dump([dict(server=r['server'], tasks=r.get('extracted_tasks'), runs=r.get('extracted_runs'), review=len(r.get('review', [])), receipt=str(args.output)) for r in receipts])
+        _dump([dict(server=r['server'], tasks=r.get('extracted_tasks'), runs=r.get('extracted_runs'), review=r.get('review_count', len(r.get('review', []))), receipt=str(args.output)) for r in receipts])
     else:
         _dump(receipts)
     return 0
@@ -315,6 +333,23 @@ def _list_plans(args) -> int:
         _tsv(('plan_id', 'status', 'started_at', 'tasks', 'include_in_comparison', 'title'))
         for row in rows:
             _tsv((row['plan_id'], row['status'], row['started_at'] or '-', len(row['task_ids']), row['include_in_comparison'], row['title']))
+    return 0
+
+
+def _review(args) -> int:
+    """来源清单和人工处理结果都写在本机库，页面与同步回执引用同一份记录。"""
+    from . import review_store
+    if args.review_command == 'list':
+        rows = review_store.select_reviews(args.db, status=None if args.status == 'all' else args.status, server_id=args.server)
+        if args.json:
+            _dump(rows)
+        else:
+            keys = ('review_id', 'status', 'server_id', 'source_path', 'reason', 'first_seen_at', 'last_seen_at', 'resolved_at')
+            _tsv(keys)
+            for row in rows:
+                _tsv(row[key] for key in keys)
+        return 0
+    _dump(review_store.set_review_status(args.db, {'review_id': args.review_id, 'action': args.review_command, 'note': args.note}))
     return 0
 
 

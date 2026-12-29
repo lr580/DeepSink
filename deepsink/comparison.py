@@ -40,6 +40,10 @@ def metric_scope(horizon):
 
 def admission(task, run, scope):
     """判定一次运行能否进入对比，返回指标三元组或跳过项；网页覆盖数与 CLI 导出共用这一处口径。"""
+    if run.get('status') == 'failed' or (run.get('audit_meta') or {}).get('passed') is False:
+        return None, dict(category='failed_run', reason='运行或自动审核失败，原始指标仅用于排查')
+    if (run.get('audit_meta') or {}).get('automatic_review') and (run.get('audit_meta') or {}).get('passed') is not True:
+        return None, dict(category='incomplete_run', reason='运行尚未完成自动审核')
     if not task.get('dataset') or not task.get('model'):
         return None, dict(category='missing_metadata', reason='缺少数据集或模型名称')
     group = (run.get('metrics') or {}).get(scope)

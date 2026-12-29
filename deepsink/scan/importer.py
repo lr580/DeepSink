@@ -7,6 +7,7 @@ from dataclasses import asdict, replace
 from pathlib import Path
 
 from ..models import BoardStatus
+from ..review_store import pending_count, record_reviews
 from ..task_store import REPO, connect, contained, encode, insert_row, merge_source_columns, update_row, upgrade_result_schema, utc
 from .extract import audit_metadata, extract
 from .local import MAX_TEXT_BYTES, definition_digest, metric_values, read_config
@@ -223,6 +224,34 @@ def persist(con, task, sampled, review, bindings, disputed, names, confirmed=Non
         upsert(con, 'runs', 'run_id', data)
 
 
+def dispatched_outputs(db):
+    """只信本机已登记的派发，预览和导入共用回执；其他运行也登记同一目录时不自动确认。"""
+    if not Path(db).is_file():
+        return {}
+    with connect(db) as con:
+        if not con.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='dispatches'").fetchone():
+            return {}
+        records = con.execute("SELECT d.token,d.server_id,d.task_id,d.state,d.request,d.receipt,t.name,t.source_path,t.entry_key,t.dataset,t.seed FROM dispatches d JOIN tasks t USING(task_id) WHERE d.state IN ('completed','failed','running') AND d.receipt IS NOT NULL")
+        result = {}
+        for row in records:
+            try:
+                request, receipt = json.loads(row['request']), json.loads(row['receipt'])
+            except (TypeError, ValueError):
+                continue
+            if not isinstance(request, dict) or not isinstance(receipt, dict) or not isinstance(request.get('target'), dict):
+                continue
+            if any(request.get(k) != row[k] or receipt.get(k) != row[k] for k in ('token', 'server_id', 'task_id', 'name')):
+                continue
+            path = receipt.get('output_dir')
+            if not isinstance(path, str) or not path or path != request['target'].get('output_dir') or receipt.get('state') != row['state']:
+                continue
+            if con.execute("SELECT 1 FROM runs WHERE server_id=? AND output_dir=? AND run_id!=?", (row['server_id'], path, 'run-' + row['token'])).fetchone():
+                continue
+            key = (row['server_id'], path)
+            result[key] = None if key in result else dict(row, output_dir=path)
+        return result
+
+
 def import_tasks(db, packages, *, root=REPO, preview=False, bindings=None):
     """预览提取或在单一事务内保存指标、必要元信息及其执行机相对路径。"""
     packages = [(b.get('report', b), b.get('files', {})) for b in packages]
@@ -233,9 +262,10 @@ def import_tasks(db, packages, *, root=REPO, preview=False, bindings=None):
         if errors:
             raise ValueError('扫描含读取错误，请先复核：' + report['server_id'])
     snapshots = []
+    dispatches = dispatched_outputs(db)
     for report, attachments in sorted(packages, key=lambda p: utc(p[0]['finished_at'])):
         documents = attachment_documents(report, attachments)
-        tasks, review = extract(report, documents, bindings)
+        tasks, review = extract(report, documents, bindings, dispatches=dispatches)
         snapshots.append((report, tasks, review))
     receipts = []
     confirmed = load_attribution_reviews(db)
@@ -250,7 +280,7 @@ def import_tasks(db, packages, *, root=REPO, preview=False, bindings=None):
                     raise ValueError('server_id 与既有仓库根目录不一致：' + server)
                 current = existing['last_scan_finished_at'] if existing else None
                 if current and sampled < current:
-                    receipts.append({'server': server, 'finished_at': sampled, 'skipped': '采样较旧'})
+                    receipts.append({'server': server, 'finished_at': sampled, 'skipped': '采样较旧', 'review_count': pending_count(con, server)})
                     continue
                 con.execute('INSERT OR IGNORE INTO servers(server_id,repo_root) VALUES (?,?)', (server, report['repo_root']))
             if con:
@@ -263,12 +293,15 @@ def import_tasks(db, packages, *, root=REPO, preview=False, bindings=None):
                              WHERE server_id=? AND output_dir=? AND (result_path IS NOT NULL OR metrics IS NOT NULL OR status!=?)'''
                     params = [BoardStatus.OUTPUT_AMBIGUOUS.value, sampled, server, path, BoardStatus.OUTPUT_AMBIGUOUS.value]
                     for run_id, confirmed_path in confirmed.items():
-                        if confirmed_path == path:
+                        # 旧版人工记录只绑定目录，不能越过本轮派发原件暴露的新冲突。
+                        if confirmed_path == path and (server, path) not in dispatches:
                             sql += ' AND NOT (run_id=? AND output_dir=?)'
                             params.extend((run_id, path))
                     con.execute(sql, params)
                 con.execute('UPDATE servers SET last_scan_finished_at=? WHERE server_id=? AND last_scan_finished_at IS NOT ?', (sampled, server, sampled))
-            receipt = dict(server=server, finished_at=sampled, extracted_tasks=len(tasks), extracted_runs=sum(len(t.runs) for t in tasks), review=review)
+                record_reviews(con, server, sampled, review)
+            receipt = dict(server=server, finished_at=sampled, extracted_tasks=len(tasks), extracted_runs=sum(len(t.runs) for t in tasks), review=review,
+                           review_count=pending_count(con, server) if con else len(review))
             if preview:
                 receipt['tasks'] = [asdict(t) for t in tasks]
             receipts.append(receipt)

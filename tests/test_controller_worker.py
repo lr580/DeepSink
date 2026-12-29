@@ -30,7 +30,7 @@ class ControllerWorkerTests(unittest.TestCase):
         self.directory.mkdir(parents=True)
         self.gpu = 985321
         self.cards = [dict(gpu=self.gpu, free_mib=24000, busy=False, locked=False)]
-        self.target = dict(cwd='source', argv=['{python}', 'train.py', '{output_dir}'], env={}, checks={'source/train.py': hashlib.sha256(self.script.read_bytes()).hexdigest()}, output_dir='checkpoints/unique', audit_argv=['{python}', '-c', "from pathlib import Path;assert Path('{output_dir}/once').read_text()=='done'"])
+        self.target = dict(cwd='source', argv=['{python}', 'train.py', '{output_dir}'], env={}, checks={'source/train.py': hashlib.sha256(self.script.read_bytes()).hexdigest()}, output_dir='checkpoints/unique', audit_argv=['{python}', '-c', "import json,hashlib;from pathlib import Path;p=Path('{output_dir}');assert (p/'once').read_text()=='done';v={'overall':{'MAE':1.0}};m=p/'test_metrics.json';m.write_text(json.dumps(v));Path('{run_dir}/test.audit.json').write_text(json.dumps({'passed':True,'metrics':str(m),'metrics_sha256':hashlib.sha256(m.read_bytes()).hexdigest(),'values':v}))"])
         self.request = dict(token=self.token, task_id=self.token, name='test', server_id='old', repo_root=str(self.root), python_bin=sys.executable, gpu=self.gpu, min_free_mib=16000, reserved_idle_gpus=0, target=self.target)
         worker.event(self.directory, 'submitted', token=self.token, name='test')
 
@@ -71,6 +71,13 @@ class ControllerWorkerTests(unittest.TestCase):
         result = self.execute()
         self.assertEqual((result['state'], result['exit_code']), ('failed', 4))
         self.assertTrue((self.root / 'checkpoints/unique/once').is_file())
+
+    def test_audit_zero_exit_without_a_report_is_failed(self):
+        """防止审核脚本只返回零就把缺报告的结果标成成功。"""
+        self.target['audit_argv'] = ['{python}', '-c', 'pass']
+        result = self.execute()
+        self.assertEqual((result['state'],result['failed_stage']),('failed','audit'))
+        self.assertTrue((self.directory/'audit.log').is_file())
 
     def test_launch_is_idempotent_and_status_uses_original_process_identity(self):
         # 该测试用假资源探针替换 standalone 包内入口，不调用 nvidia-smi。

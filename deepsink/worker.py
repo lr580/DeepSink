@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import math
 import os
 import re
 import subprocess
@@ -26,7 +27,7 @@ def atomic(path, value):
 def event(directory, state, **fields):
     """先追加事件，再更新可读取的执行回执。"""
     path = directory / 'receipt.json'
-    value = json.loads(path.read_text()) if path.exists() else {}
+    value = json.loads(path.read_text(encoding='utf-8')) if path.exists() else {}
     value.update(state=state, updated_at=stamp(), **fields)
     with (directory / 'events.jsonl').open('a', encoding='utf-8') as stream:
         stream.write(json.dumps(value, ensure_ascii=False) + '\n')
@@ -90,12 +91,94 @@ def status(root, token):
     path = root / 'logs/board_worker' / token / 'receipt.json'
     if not path.is_file():
         return dict(token=token, state='missing')
-    value = json.loads(path.read_text())
+    value = json.loads(path.read_text(encoding='utf-8'))
+    if value['state'] == 'completed' and (path.parent / 'request.json').is_file():
+        try:
+            result = completion_result(json.loads((path.parent / 'request.json').read_text(encoding='utf-8')), path.parent)
+            value.update(result=result, automatic_review=True)
+        except (OSError, ValueError, TypeError, KeyError) as exc:
+            value = event(path.parent, 'failed', failed_stage='audit', automatic_review=True, error='自动审核失败：' + str(exc), audit_log=str(path.parent / 'audit.log'))
     if value['state'] in ('submitted', 'running'):
         value['alive'] = bool(value.get('worker_start') and process_identity(value.get('worker_pid')) == value['worker_start'])
         if not value['alive']:
             value.update(state='uncertain', error='执行回执存在，但未确认原 worker 存活；禁止自动重派')
     return value
+
+
+def completion_result(request, directory):
+    """校验审核原件与本次指标，返回轻量结果，使本机无需等待整服扫描。"""
+    root = Path(request['repo_root']).resolve()
+    output = path_in(root, request['target']['output_dir'])
+    named = directory / (request['name'] + '.audit.json')
+    candidates = [named] if named.is_file() else [directory / 'audit.json', *output.glob('*.audit.json')]
+    compatible = []
+    for path in candidates:
+        if not path.is_file():
+            continue
+        path = path_in(root, str(path.relative_to(root)))
+        audit = json.loads(path.read_text(encoding='utf-8'))
+        if not isinstance(audit, dict):
+            raise ValueError('审核报告不是 JSON 对象：' + str(path))
+        reference = audit.get('metrics')
+        if not isinstance(reference, str):
+            continue
+        metric_path = path_in(root, reference)
+        if metric_path.parent != output:
+            if path == named:
+                raise ValueError('审核报告指向其他运行的指标')
+            continue
+        compatible.append((path, audit, metric_path))
+    if len(compatible) != 1:
+        raise ValueError('没有唯一指向本次输出的审核报告；审核命令返回成功仍须保存 passed=true 与指标引用')
+    audit_path, audit, metric_path = compatible[0]
+    if audit.get('passed') is not True:
+        raise ValueError('审核报告未通过：' + str(audit.get('error') or audit.get('reason') or audit.get('issues') or audit_path.name))
+    data = metric_path.read_bytes()
+    digest = hashlib.sha256(data).hexdigest()
+    if audit.get('metrics_sha256') != digest:
+        raise ValueError('审核报告的指标 SHA256 缺失或与原件不符')
+    document = json.loads(data)
+    if not isinstance(document, dict) or not document:
+        raise ValueError('最终指标必须是非空 JSON 对象')
+    if 'values' in audit and audit['values'] != document:
+        raise ValueError('审核报告数值与原始指标不一致')
+    groups = document if any(isinstance(value, dict) for value in document.values()) else {'overall': document}
+    metrics = {}
+    for scope, values in groups.items():
+        if not isinstance(values, dict):
+            continue
+        scores = {key: value for key, value in values.items() if type(value) in (int, float)}
+        if any(not math.isfinite(value) for value in scores.values()):
+            raise ValueError('最终指标包含非有限值：' + scope)
+        if scores:
+            metrics[scope] = scores
+    if not metrics.get('overall'):
+        raise ValueError('最终指标缺少 overall 数值')
+    fields = ('passed', 'epochs', 'validation_calls', 'test_calls', 'resumed', 'cache_unchanged', 'source_and_dataset_unchanged', 'finished_at', 'device', 'torch', 'cache_fingerprint', 'cache_bytes')
+    summary = {key: audit[key] for key in fields if isinstance(audit.get(key), (bool, int, float, str))}
+    summary.update(automatic_review=True, metrics_sha256=digest)
+    result = dict(output_dir=output.relative_to(root).as_posix(), result_path=metric_path.relative_to(root).as_posix(), metrics=metrics, metrics_sha256=digest, audit_path=audit_path.relative_to(root).as_posix(), audit_meta=summary, finished_at=audit.get('finished_at') or stamp())
+    config_path = output / 'cfg.txt'
+    if config_path.is_file():
+        config_path = path_in(root, str(config_path.relative_to(root)))
+        configuration, stack = {}, []
+        for line in config_path.read_text(encoding='utf-8').splitlines():
+            match = re.match(r'^( *)([A-Za-z_][A-Za-z0-9_]*):\s*(.*)$', line)
+            if not match:
+                continue
+            indent, key, value = len(match[1]), match[2], match[3].strip()
+            while stack and stack[-1][0] >= indent:
+                stack.pop()
+            if value:
+                configuration['.'.join([entry[1] for entry in stack] + [key])] = value
+            else:
+                stack.append((indent, key))
+        result.update(config_path=config_path.relative_to(root).as_posix(), config_sha256=file_hash(config_path))
+        for key, name in (('DATASET.NAME', 'dataset'), ('MODEL.NAME', 'model'), ('ENV.SEED', 'seed'), ('TRAIN.NUM_EPOCHS', 'epoch_budget'), ('DATASET.PARAM.input_len', 'input_len'), ('DATASET.PARAM.output_len', 'output_len')):
+            value = configuration.get(key)
+            if value is not None:
+                result[name] = int(value) if name in ('seed', 'epoch_budget', 'input_len', 'output_len') else value
+    return result
 
 
 def execute(request, directory, snapshot=None):
@@ -148,11 +231,19 @@ def execute(request, directory, snapshot=None):
             child_started = False
         if result:
             return event(directory, 'failed', exit_code=result, error='执行命令退出失败；保留输出，不自动重跑')
+        event(directory, 'running', stage='auditing', automatic_review=True, audit_log=str(directory / 'audit.log'))
         with (directory / 'audit.log').open('xb') as stream:
             result = subprocess.call(audit, cwd=cwd, env=environment, stdin=subprocess.DEVNULL, stdout=stream, stderr=subprocess.STDOUT, pass_fds=tuple(lock.fileno() for lock in locks[1:]))
         if result:
-            return event(directory, 'failed', exit_code=result, error='审计命令失败；指标准入仍需原始审计')
-        return event(directory, 'completed', exit_code=0)
+            with (directory / 'audit.log').open('rb') as stream:
+                stream.seek(max(0, (directory / 'audit.log').stat().st_size - 4000))
+                detail = stream.read().decode('utf-8', errors='replace').strip()
+            return event(directory, 'failed', exit_code=result, failed_stage='audit', automatic_review=True, error='自动审核命令失败：' + (detail or '退出码 ' + str(result)) + '；原件见 audit.log')
+        try:
+            reviewed = completion_result(request, directory)
+        except (OSError, ValueError, TypeError, KeyError) as exc:
+            return event(directory, 'failed', exit_code=1, failed_stage='audit', automatic_review=True, error='自动审核失败：' + str(exc))
+        return event(directory, 'completed', exit_code=0, stage='completed', automatic_review=True, result=reviewed)
     except BlockingIOError:
         return event(directory, 'rejected', error='任务锁或 GPU 锁被占用')
     except Exception:

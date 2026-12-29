@@ -76,7 +76,8 @@ def connect(db, write=False):
         if write:
             from .dispatch_store import SCHEMA as DISPATCH_SCHEMA
             from .result_view_store import SCHEMA as RESULT_VIEW_SCHEMA
-            for statement in (*DISPATCH_SCHEMA, *RESULT_VIEW_SCHEMA):
+            from .review_store import SCHEMA as REVIEW_SCHEMA
+            for statement in (*DISPATCH_SCHEMA, *RESULT_VIEW_SCHEMA, *REVIEW_SCHEMA):
                 con.execute(statement)
             if not any(row['name'] == 'retry_task_id' for row in con.execute('PRAGMA table_info(failure_reviews)')):
                 con.execute('ALTER TABLE failure_reviews ADD COLUMN retry_task_id TEXT REFERENCES tasks')

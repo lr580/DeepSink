@@ -22,6 +22,7 @@ from ..models import STATUS_LABELS, Plan
 from ..plan_store import change_links, create_plan, edit_plan, select_plans
 from ..queue import edit_queue, list_queue
 from ..result_view_store import metrics_digest, save_result_view, select_result_views
+from ..review_store import select_reviews
 from ..servers import SERVERS, remote_command, ssh_connection
 from ..task_store import REPO, connect, contained, read_snapshot, select_tasks
 
@@ -222,6 +223,7 @@ def board_data(db):
         tasks = select_tasks(db, connection=con)
         plans = select_plans(db, connection=con)
         servers = [dict(row) for row in con.execute('SELECT * FROM servers ORDER BY server_id')]
+        reviews = select_reviews(db, connection=con)
     coverage = {item['plan_id']: item for item in plan_coverage(tasks, plans)}
     for plan in plans:
         plan['coverage'] = coverage[plan['plan_id']]
@@ -250,7 +252,7 @@ def board_data(db):
             if notes:
                 changed.append(dict(run_id=entry['run_id'], reason='、'.join(notes)))
         view['changed_runs'] = changed
-    return dict(tasks=tasks, plans=plans, queue=[t['task_id'] for t in queue], servers=servers, logins=server_logins(), server_rules=server_rules(), status_labels=STATUS_LABELS, dispatches=control['dispatches'], failures=failures, result_views=views)
+    return dict(tasks=tasks, plans=plans, queue=[t['task_id'] for t in queue], servers=servers, logins=server_logins(), server_rules=server_rules(), status_labels=STATUS_LABELS, dispatches=control['dispatches'], failures=failures, result_views=views, reviews=reviews)
 
 
 def server_logins():
@@ -614,7 +616,7 @@ class Sync:
             json.dump(report, out, ensure_ascii=False, allow_nan=False)
         preview = import_tasks(self.db, [report], preview=True)[0]
         receipt = import_tasks(self.db, [report])[0]
-        return dict(sampled_at=report['finished_at'], tasks=receipt.get('extracted_tasks', preview.get('extracted_tasks')), runs=receipt.get('extracted_runs', preview.get('extracted_runs')), review=len(receipt.get('review', preview.get('review', []))), path=str(path), skipped=receipt.get('skipped'))
+        return dict(sampled_at=report['finished_at'], tasks=receipt.get('extracted_tasks', preview.get('extracted_tasks')), runs=receipt.get('extracted_runs', preview.get('extracted_runs')), review=receipt.get('review_count', len(receipt.get('review', preview.get('review', [])))), path=str(path), skipped=receipt.get('skipped'))
 
     def _run(self):
         try:

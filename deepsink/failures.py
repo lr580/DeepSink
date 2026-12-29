@@ -26,7 +26,7 @@ def failure_rows(tasks, dispatches, reviews):
             if run['status'] != 'failed' and not (dispatch.get('state') == 'failed' and run['status'] not in ('audit_passed', 'completed')):
                 continue
             receipt = dispatch.get('receipt') or {}
-            error = dispatch.get('error') or receipt.get('error') or ''
+            error = dispatch.get('error') or receipt.get('error') or (run.get('audit_meta') or {}).get('error') or (run.get('audit_meta') or {}).get('reason') or ''
             review = reviews.get(run['run_id'], {})
             superseded = any(later['status'] in ('cache_preparing', 'training_started', 'completed', 'audit_passed') for later in runs[index + 1:])
             disposition = review.get('disposition', 'pending')

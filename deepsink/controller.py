@@ -2,6 +2,7 @@
 
 import base64
 import json
+import math
 import os
 import shlex
 import subprocess
@@ -151,6 +152,28 @@ def record_receipt(db, token, receipt=None, error=None):
         row = con.execute('SELECT * FROM dispatches WHERE token=?', (token,)).fetchone()
         if row is None:
             raise ValueError('派发不存在')
+        request = json.loads(row['request'])
+        result = (receipt or {}).get('result')
+        if not error and receipt['state'] == 'completed':
+            try:
+                if not isinstance(result, dict) or (result.get('audit_meta') or {}).get('passed') is not True or result.get('output_dir') != request['target']['output_dir']:
+                    raise ValueError('完成回执缺少本次运行的通过审核结果')
+                for field in ('audit_path', 'result_path'):
+                    if not isinstance(result.get(field), str) or not result[field] or result[field].startswith(('/', '\\')) or '..' in result[field].split('/'):
+                        raise ValueError('审核回执缺少有效的原件路径')
+                if result['result_path'].rsplit('/', 1)[0] != result['output_dir'] or not isinstance(result.get('metrics'), dict) or not result['metrics'].get('overall'):
+                    raise ValueError('审核结果的指标归属或 overall 缺失')
+                digest = result.get('metrics_sha256')
+                if not isinstance(digest, str) or len(digest) != 64 or any(char not in '0123456789abcdef' for char in digest) or result['audit_meta'].get('metrics_sha256') != digest:
+                    raise ValueError('审核回执缺少一致的指标 SHA256')
+                if any(not isinstance(values, dict) or not values or any(type(value) not in (int, float) or not math.isfinite(value) for value in values.values()) for values in result['metrics'].values()):
+                    raise ValueError('审核回执包含无效指标')
+                metadata = con.execute('SELECT dataset,model,seed FROM tasks WHERE task_id=?', (row['task_id'],)).fetchone()
+                if any(metadata[key] is not None and result.get(key) is not None and metadata[key] != result[key] for key in ('dataset', 'model', 'seed')):
+                    raise ValueError('审核回执的数据集、模型或种子与任务不符')
+            except (ValueError, TypeError, AttributeError) as exc:
+                receipt = dict(receipt, state='failed', automatic_review=True, failed_stage='audit', error='自动审核失败：' + str(exc))
+                result = None
         state = 'uncertain' if error else receipt['state']
         submitted = state == 'submitted'
         state = 'claimed' if submitted else 'uncertain' if state == 'missing' else state
@@ -170,12 +193,35 @@ def record_receipt(db, token, receipt=None, error=None):
             return
         request = json.loads(row['request'])
         # 回执失联时仍保留待核对运行；不会因为跨服重新扫描而另建实验。
-        status = {'running': 'training_started', 'completed': 'completed', 'failed': 'failed', 'uncertain': 'unknown'}[state]
+        status = {'running': 'training_started', 'completed': 'audit_passed', 'failed': 'failed', 'uncertain': 'unknown'}[state]
         run_id = request.get('existing_run_id', 'run-' + token)
         source = request.get('evidence_source', 'logs/board_worker/' + token + '/manifest.json')
         con.execute('INSERT OR IGNORE INTO servers(server_id,repo_root) VALUES (?,?)', (row['server_id'], SERVERS[row['server_id']].repo_root))
         con.execute('INSERT OR IGNORE INTO runs(run_id,origin_id,task_id,server_id,source_path,run_tag,status,updated_at,output_dir,log_path) VALUES (?,?,?,?,?,?,?,?,?,?)', (run_id, run_id, row['task_id'], row['server_id'], source, token, status, timestamp, request['target']['output_dir'], 'logs/board_worker/' + token + '/train.log'))
-        con.execute("UPDATE runs SET status=?,source_phase=?,updated_at=? WHERE run_id=? AND status NOT IN ('audit_passed','metrics_available') AND (status IS NOT ? OR source_phase IS NOT ?)", (status, status, timestamp, run_id, status, status))
+        if state in ('completed', 'failed'):
+            con.execute('UPDATE runs SET status=?,source_phase=?,updated_at=? WHERE run_id=? AND (status IS NOT ? OR source_phase IS NOT ?)', (status, 'completed' if state == 'completed' else 'failed', timestamp, run_id, status, 'completed' if state == 'completed' else 'failed'))
+        else:
+            con.execute("UPDATE runs SET status=?,source_phase=?,updated_at=? WHERE run_id=? AND status NOT IN ('audit_passed','metrics_available','failed') AND (status IS NOT ? OR source_phase IS NOT ?)", (status, status, timestamp, run_id, status, status))
+        if state == 'completed':
+            fields = {key: result[key] for key in ('metrics', 'audit_meta', 'result_path', 'audit_path', 'config_path', 'config_sha256', 'finished_at', 'epoch_budget', 'input_len', 'output_len') if result.get(key) is not None}
+            fields['metrics'], fields['audit_meta'] = encode(fields['metrics']), encode(fields['audit_meta'])
+            if type(result['audit_meta'].get('epochs')) is int:
+                fields['epoch'] = result['audit_meta']['epochs']
+            con.execute('UPDATE runs SET ' + ','.join(key + '=?' for key in fields) + ' WHERE run_id=?', (*fields.values(), run_id))
+            for key in ('dataset', 'model', 'seed'):
+                if result.get(key) is not None:
+                    con.execute('UPDATE tasks SET ' + key + '=? WHERE task_id=? AND ' + key + ' IS NULL', (result[key], row['task_id']))
+        elif state == 'running':
+            run = con.execute('SELECT status,audit_meta FROM runs WHERE run_id=?', (run_id,)).fetchone()
+            if run['status'] not in ('audit_passed', 'failed'):
+                meta = json.loads(run['audit_meta']) if run['audit_meta'] else {}
+                meta.update(automatic_review=True)
+                if receipt.get('stage'):
+                    meta['stage'] = receipt['stage']
+                con.execute('UPDATE runs SET audit_meta=? WHERE run_id=?', (encode(meta), run_id))
+        elif state == 'failed' and (receipt or {}).get('failed_stage') == 'audit':
+            meta = dict(passed=False, automatic_review=True, failed_stage='audit', error=receipt['error'])
+            con.execute('UPDATE runs SET audit_meta=?,finished_at=? WHERE run_id=?', (encode(meta), receipt.get('updated_at') or timestamp, run_id))
         con.execute('UPDATE tasks SET queue_order=NULL WHERE task_id=? AND queue_order IS NOT NULL', (row['task_id'],))
 
 

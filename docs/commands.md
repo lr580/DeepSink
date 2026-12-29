@@ -54,6 +54,8 @@ deepsink import new-report.json old-report.json --output .local/exports/import.j
 ### 归属与接续
 
 - 唯一对应的清单、输出、状态和审计归入同一任务。重复采集复用编号，有恢复证据的接续追加一次运行，独立重跑单独登记。多个候选输出、同一历史目录存在多份启动日志等情况进入 `review`。
+- 计划清单与 worker 清单指向同一目录时，预览和导入会核对本机派发请求、回执、执行机、任务、运行编号和输出路径。仅有这两份引用且计划没有独立执行记录时，已完成的运行还须通过审计，指标路径、内容和 SHA256 均相符才自动归入 worker。失败且没有结果的运行保留失败状态。旧报告缺指标摘要时可重新扫描。
+- 发现其他写入者或审计与指标不符时，继续隐藏有争议的结果。扫描报告中的共享目录提示只描述原始引用，最终归属以导入后的运行记录为准。
 - 任务可以只有定义。等待阶段只要有唯一对应的执行状态，就能登记一次运行。只有清单中的计划阶段时仍按定义处理。
   - 扫描器识别 `<任务名>_worker_state.json` 和 `worker_state.json`。后者缺少 `job` 时，要求同目录只有一项实验、输出一致且数据集和 seed 无冲突。扫描时跳过预检归档 `preflight_attempts/`。
   - 跨服接续经人工核实后，先导入原运行，再给预览和导入命令传 `--bindings bindings.json`。文件按 `{"预览中的接续任务编号": "原运行编号"}` 映射。
@@ -123,6 +125,23 @@ deepsink note T1 --text '人工核验：指标与日志一致'
 - `status` 使用英文枚举，`source_phase` 保留原件的 `phase` 或 `state`。要确认当前进程，查看网页的现场采样。[状态流转](board_help.md#状态流转) · [BoardStatus 定义](../deepsink/models.py)
   - `defined` 表示任务只有定义。运行可能经历 `queued → cache_preparing → cache_ready → waiting_for_gpu → training_started → completed`，采样可跳过中间阶段。暂停后接续会建立新运行。
   - `metrics_available` 表示已采到指标，`audit_passed` 表示原审计报告通过。`output_ambiguous` 表示输出归属待核对，`unknown` 表示阶段未知。正式结果按研究项目的评估协议核验。[BasicTS 严格 V3 消融协议](../../docs/strict_v3_ablation_protocol.md)
+
+## 待核对来源
+
+同步时发现、需要人工确认的来源写进本机库，网页与命令读同一份记录。来源位置、原因和首次发现时间固定，重扫只更新最近采样时间；登记为已处理后，重扫仍保留已处理。
+
+```sh
+deepsink review list
+deepsink review list --server old
+deepsink review list --status resolved --json
+deepsink review resolve review-<编号> --note '按日志确认写入者'
+deepsink review reopen review-<编号>
+```
+
+- `list` 默认只列仍待处理的来源，按最近采样时间倒序。`--status all` 连已处理一起列出，`--server` 只看一台执行机，`--json` 输出完整字段。
+- 每条记录含 `review_id`、`server_id`、`source_path`、`entry_key`、`reason`、`files`、`disputed_output`、`first_seen_at`、`last_seen_at`、`status`、`resolved_at` 和 `note`。`files` 是这次采样登记的配置、指标、审计或计划文件。
+- 同步回执里的「N 条待核对」按同一张表的待处理条数统计；点开后任务页的「待核对来源」列出相同条数。核对后点「标记已处理」，回执数字随之减少。
+- 来源清单只登记需要人工确认的位置，不改任务、运行和指标。人工确认输出归属后仍按任务库规则展示结果。[归属判定](../deepsink/scan/importer.py) · [来源记录](../deepsink/review_store.py)
 
 ## 实验队列
 

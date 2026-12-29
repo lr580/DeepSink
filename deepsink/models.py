@@ -69,7 +69,7 @@ class BoardStatus(str, Enum):
 
     常见流程为 queued → cache_preparing → cache_ready → waiting_for_gpu → training_started → completed；存在 queued_after 和 preflight_revised 这类队列或预检状态；缓存可复用、无需等卡时可以跳过中间阶段。训练可转为 paused 或 failed，依赖失败可转为 blocked_cache 或 blocked_stage；暂停后的接续另建 RunRef 并通过 resumed_from 关联，旧运行保留 paused。
 
-    这是采样所见的状态，不代表实时进程核验。扫描可直接发现任一阶段，允许跳步；新报告缺项时沿用已有状态。未知原阶段记为 unknown，并在 source_phase 保留原文。defined 仅用于无运行的任务；observed、metrics_available、audit_passed 为看板依据证据生成的结论。completed 不证明审计通过；有指标且原审计 passed=True 才显示 audit_passed。输出归属冲突时 output_ambiguous 优先并撤下指标。这些是执行与证据变化的说明，不对历史采样强加逐步转换校验。
+    这是采样所见的状态，不代表实时进程核验。扫描可直接发现任一阶段，允许跳步；新报告缺项时沿用已有状态。未知原阶段记为 unknown，并在 source_phase 保留原文。defined 仅用于无运行的任务；observed、metrics_available、audit_passed 为看板依据证据生成的结论。正式派发自动审核通过后由完成回执直接登记 audit_passed；历史 completed 本身不证明审核通过。明确失败优先于旧的通过报告。输出归属冲突时 output_ambiguous 优先并撤下指标。这些是执行与证据变化的说明，不对历史采样强加逐步转换校验。
     """
 
     DEFINED = 'defined'
@@ -124,7 +124,9 @@ class BoardStatus(str, Enum):
 
     @classmethod
     def from_evidence(cls, phase: Optional[str], *, has_metrics: bool, audit_passed: bool) -> 'BoardStatus':
-        """归属冲突由入库层覆盖；其余依次采用原审计、明确阶段、指标和执行依据。"""
+        """归属冲突由入库层覆盖；明确失败优先，其余采用审核、阶段和指标证据。"""
+        if phase == cls.FAILED:
+            return cls.FAILED
         if has_metrics and audit_passed:
             return cls.AUDIT_PASSED
         if phase:

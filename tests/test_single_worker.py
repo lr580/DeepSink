@@ -9,7 +9,8 @@ from pathlib import Path
 
 from deepsink.scan import scan
 from deepsink.scan.importer import import_tasks
-from deepsink.task_store import select_tasks
+from deepsink.dispatch_store import SCHEMA
+from deepsink.task_store import connect, select_tasks
 
 
 class SingleWorkerTests(unittest.TestCase):
@@ -87,6 +88,85 @@ class SingleWorkerTests(unittest.TestCase):
         self.assertEqual(receipt['extracted_tasks'], 2)
         self.assertTrue(any(item.get('disputed_output') == self.output for item in receipt['review']))
         self.assertFalse(any(run['output_dir'] for task in receipt['tasks'] for run in task['runs']))
+
+    def dispatched_pair(self, phase):
+        """先登记计划，再由本机派发记录和远端回执共同指认实际执行清单。"""
+        self.repo = self.root / 'pair'
+        job = dict(self.manifest, name='trial', dataset='GLA')
+        self.write('logs/plan/manifest.json', {'jobs': [job]})
+        import_tasks(self.db, [asdict(scan(self.repo, 'new'))])
+        task, = select_tasks(self.db)
+        token = 'a' * 32
+        identity = dict(token=token, server_id='new', task_id=task['task_id'], name=job['name'])
+        request = dict(identity, target=dict(output_dir=self.output))
+        receipt = dict(identity, state=phase, output_dir=self.output)
+        with connect(self.db, True) as con:
+            for statement in SCHEMA:
+                con.execute(statement)
+            con.execute("INSERT INTO dispatches(token,task_id,server_id,gpu,state,request,receipt,created_at,updated_at) VALUES (?,?,'new',0,?,?,?,'t','t')", (token,task['task_id'],phase,json.dumps(request),json.dumps(receipt)))
+        base = 'logs/board_worker/' + token + '/'
+        self.write(base + 'manifest.json', dict(name='trial', tag=token, board_task_id=task['task_id'], log=base+'train.log', checkpoint=self.output))
+        self.write(base + 'train.log', 'train')
+        self.write(base + 'worker_state.json', dict(job='trial', log=base+'train.log', phase=phase))
+        self.write(base + 'trial_worker_state.json', dict(job='trial', log=base+'train.log', phase='training_started', checkpoint=self.output))
+        self.write(self.output + '/cfg.txt', 'DATASET:\n  NAME: GLA\nMODEL:\n  NAME: GraphWaveNet\nENV:\n  SEED: 43\n')
+        if phase == 'completed':
+            path = self.output + '/test_metrics.json'
+            self.write(path, {'overall': {'MAE': 17.8, 'RMSE': 30.2, 'MAPE': 0.115}})
+            self.write(base + 'trial.audit.json', dict(passed=True, metrics=path, metrics_sha256=hashlib.sha256((self.repo / path).read_bytes()).hexdigest()))
+        return 'run-' + token
+
+    def test_dispatch_verifies_writer_and_rechecks_digest_on_rescan(self):
+        run_id = self.dispatched_pair('completed')
+        self.assertFalse(self.preview()['review'])
+        for _ in range(2):
+            import_tasks(self.db, [asdict(scan(self.repo, 'new'))])
+            task, = select_tasks(self.db)
+            run, = task['runs']
+            self.assertEqual((run['run_id'],run['status'],run['metrics']['overall']['MAE']), (run_id,'audit_passed',17.8))
+        self.write(self.output + '/test_metrics.json', {'overall': {'MAE': 18.3}})
+        history = self.db.parent / 'attribution_reviews.json'
+        history.write_text(json.dumps({run_id: {'output_dir': self.output}}), encoding='utf-8')
+        receipt, = import_tasks(self.db, [asdict(scan(self.repo, 'new'))])
+        self.assertTrue(any(item.get('disputed_output') == self.output for item in receipt['review']))
+        run, = select_tasks(self.db)[0]['runs']
+        self.assertEqual((run['status'],run['metrics']), ('output_ambiguous',None))
+
+    def test_failed_dispatch_keeps_failure_without_metrics(self):
+        run_id = self.dispatched_pair('failed')
+        import_tasks(self.db, [asdict(scan(self.repo, 'new'))])
+        run, = select_tasks(self.db)[0]['runs']
+        self.assertEqual((run['run_id'],run['status'],run['metrics']), (run_id,'failed',None))
+
+    def test_explicit_failed_audit_is_imported_as_failure(self):
+        """训练已结束但审核报告未通过时直接失败，不产生待人工审核阶段。"""
+        self.write('logs/run/worker_state.json',dict(self.state,phase='completed',epoch=200))
+        self.write(self.output+'/test_metrics.json',dict(overall=dict(MAE=1.0,MAPE=0.1,RMSE=2.0)))
+        self.manifest['audit'] = 'logs/run/review.audit.json'
+        self.write('logs/run/manifest.json',self.manifest)
+        self.write('logs/run/review.audit.json',dict(passed=False,metrics=self.output+'/test_metrics.json',error='最终测试次数为2'))
+        import_tasks(self.db,[asdict(scan(self.repo,'new'))])
+        run, = select_tasks(self.db)[0]['runs']
+        self.assertEqual(run['status'],'failed')
+        self.assertFalse(run['audit_meta']['passed'])
+        self.assertEqual(run['audit_meta']['error'],'最终测试次数为2')
+
+    def test_failed_dispatched_review_keeps_failure_when_metrics_exist(self):
+        """失败回执已经确定写入者，保留指标排查，不改成输出归属待核对。"""
+        run_id = self.dispatched_pair('failed')
+        self.write(self.output+'/test_metrics.json',dict(overall=dict(MAE=1.0,MAPE=0.1,RMSE=2.0)))
+        import_tasks(self.db,[asdict(scan(self.repo,'new'))])
+        run, = select_tasks(self.db)[0]['runs']
+        self.assertEqual((run['run_id'],run['status']),(run_id,'failed'))
+        self.assertEqual(run['metrics']['overall']['MAE'],1.0)
+
+    def test_wrong_receipt_cannot_claim_metrics(self):
+        self.dispatched_pair('completed')
+        with connect(self.db, True) as con:
+            con.execute("UPDATE dispatches SET receipt='{}'")
+        receipt = self.preview()
+        self.assertTrue(any(item.get('disputed_output') == self.output for item in receipt['review']))
+        self.assertFalse(any(run['metrics'] for task in receipt['tasks'] for run in task['runs']))
 
 
 if __name__ == '__main__':

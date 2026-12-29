@@ -113,16 +113,58 @@ def candidates(entry, outputs):
 
 
 def audit_metadata(audit):
-    """仅保留能解释结果的审计标量，详细日志和校验清单留在执行机；核验机制停用，这些标量只随运行记录保存（预留）。"""
+    """保留自动审核结论与失败原因，详细日志和校验清单留在执行机。"""
     fields = ('passed', 'epochs', 'train_epochs', 'val_epochs', 'train_epoch_count',
               'val_epoch_count', 'test_calls', 'validation_calls', 'test_count', 'final_test_count',
               'finished_at', 'resumed', 'resume_epoch', 'cache_unchanged', 'source_and_dataset_unchanged',
-              'source_commit', 'device', 'torch', 'wall_seconds', 'cache_fingerprint', 'cache_bytes')
+              'source_commit', 'device', 'torch', 'wall_seconds', 'cache_fingerprint', 'cache_bytes', 'automatic_review', 'failed_stage', 'error', 'reason')
     values = audit.get('values', {}) if audit else {}
     return {k: values[k] for k in fields if isinstance(values.get(k), (bool, int, float, str))} or None
 
 
-def extract(report, documents, bindings=None):
+def dispatched_writer(dispatch, output, claimants, rows, sources):
+    """核对计划条目和实际执行清单是否描述同一次派发；有额外写入者或审计不符时保留冲突。"""
+    if not dispatch or len(claimants) != 2 or len(output['artifacts'].get('log', [])) > 1:
+        return None
+    directory = 'logs/board_worker/' + dispatch['token'] + '/'
+    worker = [i for i in claimants if rows[i]['location']['path'] == directory + 'manifest.json']
+    if len(worker) != 1:
+        return None
+    writer = worker[0]
+    entry = rows[writer]
+    plan = rows[next(i for i in claimants if i != writer)]
+    if (plan['location']['path'], plan['location'].get('entry_key')) != (dispatch['source_path'], dispatch['entry_key']):
+        return None
+    if set(plan['related_records']) != {'output'} or any(plan['values'].get(key) for key in ('log', 'audit', 'resume_log', 'resume_from', 'resumed_from_checkpoints')):
+        return None
+    path = dispatch['output_dir']
+    if any(row['values'].get('name') != dispatch['name'] or first_path(row, 'checkpoint') != path for row in (plan, entry)):
+        return None
+    if any(dispatch[key] is not None and row['values'].get(key) != dispatch[key] for key in ('seed', 'dataset') for row in (plan, output)):
+        return None
+    if entry['values'].get('board_task_id') != dispatch['task_id'] or entry['values'].get('tag') != dispatch['token'] or first_path(entry, 'log') != directory + 'train.log':
+        return None
+    links = entry['related_records']
+    if links.get('resume_of') or links.get('output_candidates'):
+        return None
+    audits = links.get('audit', [])
+    metric = first_path(output, 'metrics')
+    if dispatch['state'] == 'failed':
+        return writer
+    if dispatch['state'] != 'completed':
+        return writer if not audits and not metric and not output['values'].get('metrics') else None
+    if len(audits) != 1 or not metric or metric != output['field_sources'].get('metrics', {}).get('path'):
+        return None
+    audit = rows[audits[0]]
+    values = audit['values']
+    if values.get('passed') is not True or first_path(audit, 'metrics') != metric or not values.get('metrics_sha256') or values['metrics_sha256'] != sources.get(metric, {}).get('sha256'):
+        return None
+    if not output['values'].get('metrics') or values.get('result_metrics') != output['values']['metrics']:
+        return None
+    return writer
+
+
+def extract(report, documents, bindings=None, *, dispatches=None):
     """每项独立实验生成一个 Task；身份来自来源位置，共享输出和未定运行单列。"""
     rows = {r['record_id']: r for r in report['records']}
     entries = {i: r for i, r in rows.items() if r['kind'] in ('job', 'condition', 'experiment')}
@@ -163,6 +205,18 @@ def extract(report, documents, bindings=None):
     for i, matches_for_entry in matches.items():
         for oid in matches_for_entry:
             owners[oid].append(i)
+    # 计划清单只描述预定位置，实际运行仍由本机派发编号标识。保留计划任务，避免为它生成第二次运行。
+    for oid, claimants in owners.items():
+        output = outputs[oid]
+        dispatch = (dispatches or {}).get((report['server_id'], output['location']['path']))
+        if not dispatch or any(len(matches[j]) != 1 for j in claimants):
+            continue
+        writer = dispatched_writer(dispatch, output, claimants, rows, sources)
+        if writer is not None:
+            for j in claimants:
+                if j != writer:
+                    matches[j].clear()
+            owners[oid] = [writer]
     previous = {}
     for i, entry in entries.items():
         parents = entry['related_records'].get('resume_of', [])
@@ -199,8 +253,10 @@ def extract(report, documents, bindings=None):
         if i not in previous and stable('task', entry) not in (bindings or {}) and (hint.get('resume_from') or hint.get('resume_log') or resumed(entry)):
             blocked.add(i)
             flag(entry, '接续条目缺少唯一原运行')
+    disputed = set()
     for oid, claimants in owners.items():
         if len({lineage(j)[-1] for j in claimants}) > 1 or any(len(matches[j]) != 1 for j in claimants):
+            disputed.add(oid)
             flag(outputs[oid], '输出归属存在多个候选，等待核对', disputed_output=True)
     for i in sorted(entries, key=lambda key: len(lineage(key))):
         if any(j in blocked for j in lineage(i)):
@@ -224,9 +280,22 @@ def extract(report, documents, bindings=None):
             if all(len(matches[j]) == 1 and lineage(j)[-1] == lineage(i)[-1] for j in claimants):
                 output = outputs[oid]
         links = row['related_records']
+        dispatch = (dispatches or {}).get((report['server_id'], first_path(row, 'checkpoint')))
+        if dispatch and (row['location']['path'] != 'logs/board_worker/' + dispatch['token'] + '/manifest.json' or row['values'].get('board_task_id') != dispatch['task_id'] or row['values'].get('name') != dispatch['name']):
+            dispatch = None
         attached = {}
         for kind in ('state', 'audit'):
             found = links.get(kind, [])
+            if kind == 'state' and dispatch and len(found) == 2:
+                # 同一派发的训练脚本可能停留在最后一次进度，最终状态以匹配本机回执的监督进程为准。
+                base = str(PurePosixPath(row['location']['path']).parent) + '/'
+                pair = {rows[k]['location']['path']: k for k in found}
+                if set(pair) == {base + 'worker_state.json', base + dispatch['name'] + '_worker_state.json'} and all(first_path(rows[k], 'log') == base + 'train.log' for k in found):
+                    supervisor = pair[base + 'worker_state.json']
+                    phase = rows[supervisor]['values'].get('phase')
+                    if phase == dispatch['state'] or (dispatch['state'] == 'running' and phase not in STOPPED_PHASES):
+                        used.update(found)
+                        found = [supervisor]
             if len(found) == 1:
                 attached[kind] = rows[found[0]]
                 used.add(found[0])
@@ -235,6 +304,8 @@ def extract(report, documents, bindings=None):
         log = first_path(row, 'resume_log') or first_path(row, 'log') or first_path(attached.get('state', {}), 'log')
         state = attached.get('state', {}).get('values', {})
         phase = state.get('phase') or state.get('state')
+        if not phase and dispatch and dispatch['state'] in STOPPED_PHASES:
+            phase = dispatch['state']
         audit = attached.get('audit')
         has_log = log in sources and sources[log]['size_bytes'] > 0
         # 已唯一关联的执行状态本身就是运行证据，等待阶段尚无训练产物也要入库；清单内的计划阶段不作为执行证据。
@@ -259,12 +330,14 @@ def extract(report, documents, bindings=None):
             specific = first_path(audit, 'metrics') or audit['values'].get('metrics')
             if isinstance(specific, str):
                 specific = specific.removeprefix(report['repo_root'].rstrip('/') + '/')
-            if isinstance(specific, str) and specific in paths and (not output or owns_result):
+            if isinstance(specific, str) and specific in paths and (not output or owns_result) and output_paths.get(str(PurePosixPath(specific).parent)) not in disputed:
                 metric = specific
                 if isinstance(audit['values'].get('result_metrics'), dict):
                     metrics[specific] = audit['values']['result_metrics']
         config = first_path(output, 'config') if output else None
         config_meta = documents.get(config, {})
+        if audit and audit['values'].get('passed') is False:
+            phase = 'failed'
         status = BoardStatus.from_evidence(phase, has_metrics=bool(metric), audit_passed=bool(audit and audit['values'].get('passed') is True))
         audit_meta = audit_metadata(audit)
         task.runs.append(RunRef(stable('run', row), FileLocation(**row['location']),
@@ -320,6 +393,8 @@ def extract(report, documents, bindings=None):
         metric = row['field_sources'].get('metrics', {}).get('path')
         config_meta = documents.get(first_path(row, 'config'), {})
         phase = state.get('phase') or state.get('state')
+        if audit.get('values', {}).get('passed') is False:
+            phase = 'failed'
         audit_meta = audit_metadata(audit)
         task.runs.append(RunRef(identity('run', loc), loc, output_dir=loc.path,
             log_path=log, epoch=state_epoch(state), started_at=state_started_at(state), finished_at=finished_at_of(audit_meta, state),

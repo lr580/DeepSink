@@ -49,10 +49,11 @@ DETAIL_FIELDS = frozenset(PATH_FIELDS) | {
 }
 # 审计仅保留查询与准入核对需要的摘录，源码/数据哈希清单仍通过原文件读取。
 AUDIT_FIELDS = {
+    'automatic_review', 'failed_stage', 'error', 'reason',
     'test_calls', 'validation_calls', 'best_val_load', 'loaded_best_val_evidence',
     'own_best_val_checkpoint', 'cache_unchanged', 'source_and_dataset_unchanged',
     'resumed', 'finished_at', 'device', 'torch', 'wall_seconds',
-    'cache_fingerprint', 'cache_bytes', 'source_commit',
+    'cache_fingerprint', 'cache_bytes', 'source_commit', 'metrics_sha256',
 }
 
 

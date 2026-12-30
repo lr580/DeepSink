@@ -119,9 +119,9 @@ test('服务器口径二维切换与标准差开关写进地址栏并随视图�
   assert.match(source, /if\(customMerge\.value\)query\.set\('smerge','1'\)/)
   assert.match(source, /if\(customServerPicks\.value\.length===1\)query\.set\('server',customServerPicks\.value\[0\]\)/)
   assert.match(source, /if\(customStd\.value\)query\.set\('std','1'\)/)
-  // 忽略 condition 默认勾选（缺 icond 按勾选），切换后立即重取；参数写进地址栏并随视图保存。
-  assert.match(source, /customIgnoreCondition=ref\(q\.icond!=='0'\)/)
-  assert.match(source, /customIgnoreCondition\.value=next\.icond!=='0'/)
+  // 忽略 condition 默认不勾选（缺 icond 按不勾选），切换后立即重取；参数写进地址栏并随视图保存。
+  assert.match(source, /customIgnoreCondition=ref\(q\.icond==='1'\)/)
+  assert.match(source, /customIgnoreCondition\.value=next\.icond==='1'/)
   assert.match(source, /icond:customIgnoreCondition\.value\?'1':'0'/)
   assert.match(source, /query\.set\('icond',customIgnoreCondition\.value\?'1':'0'\)/)
   assert.match(source, /customMerge,\(\)=>customServerPicks\.value\.join\(','\),customIgnoreCondition,/)

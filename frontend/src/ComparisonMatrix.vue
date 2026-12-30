@@ -36,16 +36,16 @@ function cellText(row,index){
 }
 // 标准差行：开关打开且这一格有参与聚合的至少两个样本时，在数值下面小字补 ±sd；n 列不补。
 const spreadText=(row,index)=>{if(!props.std)return '';const metric=props.columns[index]?.[1];if(metric==='n')return '';const value=row.sd?.[index];return typeof value==='number'&&Number.isFinite(value)?numberText(value):''}
-// 同列最优/次优：误差指标越小越优；按显示值排名，显示同值并列同标；n 是样本数不参与，混机行既不标注也不参与比较。
+// 同列最优/次优：误差指标越小越优；按显示值排名，显示同值并列同标；n 是样本数不参与，跨执行机合并行同样参与排名。
 const displayValue=(value,digits)=>digits===2?Number(value.toFixed(2)):Number(value.toFixed(4))
 const marks=computed(()=>props.columns.map(([,metric],index)=>{
   const map=new Map()
   if(metric==='n')return map
-  const values=props.rows.filter(row=>!row.mixed&&typeof row.values?.[index]==='number'&&Number.isFinite(row.values[index])).map(row=>displayValue(row.values[index],props.digits))
+  const values=props.rows.filter(row=>typeof row.values?.[index]==='number'&&Number.isFinite(row.values[index])).map(row=>displayValue(row.values[index],props.digits))
   const ladder=[...new Set(values)].sort((a,b)=>a-b)
   props.rows.forEach((row,ri)=>{
     const value=row.values?.[index]
-    if(row.mixed||typeof value!=='number'||!Number.isFinite(value))return
+    if(typeof value!=='number'||!Number.isFinite(value))return
     const shown=displayValue(value,props.digits)
     if(ladder.length&&shown===ladder[0])map.set(ri,'best')
     else if(ladder.length>1&&shown===ladder[1])map.set(ri,'second')

@@ -585,16 +585,16 @@ def _display_value(value, digits):
 
 
 def _custom_matrix_marks(data, *, rankable=lambda metric: True, digits=2):
-    """同列最优/次优：按显示值排名，显示同值并列同标；混机行不参与也不被标注，n 列按调用方要求跳过。"""
+    """同列最优/次优：按显示值排名，显示同值并列同标；跨执行机合并行同样参与，n 列按调用方要求跳过。"""
     marks = []
     for position, (_, metric) in enumerate(data['columns']):
         cell_marks = {}
         if rankable(metric):
-            values = [_display_value(row['values'][position], digits) for row in data['rows'] if not row.get('mixed') and isinstance(row['values'][position], (int, float)) and math.isfinite(row['values'][position])]
+            values = [_display_value(row['values'][position], digits) for row in data['rows'] if isinstance(row['values'][position], (int, float)) and math.isfinite(row['values'][position])]
             ladder = sorted(set(values))
             for index, row in enumerate(data['rows']):
                 value = row['values'][position]
-                if row.get('mixed') or not isinstance(value, (int, float)) or not math.isfinite(value):
+                if not isinstance(value, (int, float)) or not math.isfinite(value):
                     continue
                 shown = _display_value(value, digits)
                 if ladder and shown == ladder[0]:

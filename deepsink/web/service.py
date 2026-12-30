@@ -355,8 +355,8 @@ def merge_servers(params):
 
 
 def ignore_condition(params):
-    """读取自选运行的 condition 口径：缺省按忽略处理，icond=0 才关闭。"""
-    return (params.get('icond') or ['1'])[0] not in ('0', 'false', 'False')
+    """读取自选运行的 condition 口径：缺省按不忽略处理，icond=1 才开启。"""
+    return (params.get('icond') or ['0'])[0] in ('1', 'true', 'True')
 
 
 def show_std(params):

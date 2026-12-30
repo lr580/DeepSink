@@ -919,8 +919,8 @@ class CustomComparisonTests(unittest.TestCase):
             md_name, md_media, md_body = export_download('unused.db', {'mode': ['custom'], 'format': ['markdown'], 'runs': [','.join(runs)], 'base': ['run-base'], 'digits': ['2'], 'custom_view': ['value'], 'icond': ['0']})
             csv_body = export_custom('unused.db', runs=runs, base='run-base', fmt='csv').decode('utf-8-sig')
             book = export_custom('unused.db', runs=runs, base='run-base', fmt='xlsx')
-            # 缺 icond 时按忽略 condition 处理：同一模型的 condition 列收起。
-            self.assertNotIn('Condition', custom_data('unused.db', {'runs': [','.join(runs)]})['rows'][0]['label'])
+            # 缺 icond 时按不忽略 condition 处理：同一模型的 Condition 列按条件分行保留。
+            self.assertIn('Condition', custom_data('unused.db', {'runs': [','.join(runs)]})['rows'][0]['label'])
             for params, reason in [({'mode': ['custom'], 'format': ['markdown'], 'runs': [','.join(runs)], 'custom_view': ['raw']}, '自选视图'), ({'mode': ['custom'], 'format': ['markdown'], 'runs': [','.join(runs)], 'digits': ['1']}, 'digits')]:
                 with self.subTest(params=params), self.assertRaisesRegex(ValueError, reason):
                     export_download('unused.db', params)
@@ -1017,7 +1017,7 @@ class CustomComparisonTests(unittest.TestCase):
         self.assertIn('| — | — | — |', markdown)
 
     def test_custom_matrix_splits_machines_by_default_and_merges_on_demand(self):
-        """默认按执行机分行（不标混机），合并后跨机聚成一行、记录来源机器并排除在最优/次优之外。"""
+        """默认按执行机分行（不标混机），合并后跨机聚成一行、记录来源机器并参与最优/次优排名。"""
         from deepsink.comparison import custom_comparison, custom_matrix, custom_matrix_markdown
         tasks = [self.custom_task(0, 'SD', 42, 'run-old', 'old', 2.0), self.custom_task(1, 'SD', 42, 'run-new', 'new', 1.0), self.custom_task(2, 'SD', 42, 'run-solo', 'solo', 5.0, 'other')]
         data = custom_comparison(tasks, runs=['run-old', 'run-new', 'run-solo'], base='run-old')
@@ -1032,10 +1032,11 @@ class CustomComparisonTests(unittest.TestCase):
         self.assertNotIn('Server', mixed['label'])
         self.assertEqual((mixed['values'][0], mixed['servers'], mixed['n']), (1.5, ['new', 'old'], {'SD': 2}))
         self.assertAlmostEqual(mixed['sd'][0], 0.7071067811865476)
-        # 混机行不参与也不被标注：单机行 5.00 仍是最优，1.50 不加粗。
+        # 跨机合并行同样参与排名：1.50 加粗为最优，单机行 5.00 下划线为次优。
         text = custom_matrix_markdown(dict(merged, view='value'))
-        self.assertIn('| **5.00** |', text)
-        self.assertNotIn('**1.50**', text)
+        self.assertIn('| **1.50** |', text)
+        self.assertIn('<u>5.00</u>', text)
+        self.assertNotIn('**5.00**', text)
         self.assertNotIn('（混机）', text)
 
     def test_custom_matrix_aggregates_duplicates_before_merging_seeds(self):

@@ -48,6 +48,17 @@ class ResultViewTests(unittest.TestCase):
             con.execute("INSERT INTO result_views(view_id,title,draft_ref,source_kind,query,presentation,provenance,note,created_at,updated_at) VALUES ('stale','旧视图','','board','{\"mode\":\"custom\",\"runs\":\"run-gone\"}','{}','{}','','x','y')")
         self.assertEqual(next(v for v in board_data(self.db)['result_views'] if v['view_id'] == 'stale')['missing_runs'], ['run-gone'])
 
+    def test_page_query_extras_are_saved_and_replayed(self):
+        """自选运行页保存时带上的搜索词、差值对比开关、服务器口径与实验模型/数据集筛选原样入库，缺这些键的旧口径仍可保存。"""
+        query = dict(CUSTOM_QUERY, rt='V3 SD', baseline='1', cemodels='V3', cdsets='SD,GBA', smerge='0', std='1', server='old')
+        self.create('custom-filters', query=query)
+        stored = next(item for item in select_result_views(self.db) if item['view_id'] == 'custom-filters')
+        self.assertEqual(stored['query'], query)
+        legacy = dict(CUSTOM_QUERY)
+        self.create('custom-legacy', draft_ref='', query=legacy)
+        replayed = next(item for item in select_result_views(self.db) if item['view_id'] == 'custom-legacy')
+        self.assertEqual(replayed['query'], legacy)
+
     def test_query_and_field_validation(self):
         cases = (
             ({'view_id': 'bad id'}, 'view_id 只能包含'),
@@ -57,6 +68,9 @@ class ResultViewTests(unittest.TestCase):
             ({'query': {'mode': 'unknown'}}, 'query.mode 不是已知查看方式'),
             ({'query': {'digits': '3'}}, 'query.digits 仅支持 0 或 2'),
             ({'query': {'custom_view': 'both'}}, 'query.custom_view 仅支持 delta 或 value'),
+            ({'query': {'baseline': '2'}}, 'query.baseline 仅支持 0 或 1'),
+            ({'query': {'std': '2'}}, 'query.std 仅支持 0 或 1'),
+            ({'query': {'smerge': 'yes'}}, 'query.smerge 仅支持 0 或 1'),
             ({'query': {'mode': 'custom'}}, '自选运行视图需要选择运行'),
             ({'query': {'mode': 'custom', 'runs': 'run-missing'}}, '视图引用的运行已不在任务库'),
             ({'query': {'mode': 'custom', 'runs': 'run-a', 'base': 'run-b'}}, '视图指定的基准不在所选运行中'),

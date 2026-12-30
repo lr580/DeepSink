@@ -15,6 +15,7 @@ const props=defineProps({
   lead:{type:Array,default:()=>[]},
   active:{type:Object,default:null},
   delta:{type:Boolean,default:false},
+  std:{type:Boolean,default:false},
   metricLabel:{type:Function,default:null},
   cellTip:{type:Function,default:null},
   headTip:{type:String,default:''},
@@ -33,6 +34,8 @@ function cellText(row,index){
   const text=numberText(value)
   return props.delta&&typeof value==='number'&&value>0?'+'+text:text
 }
+// 标准差行：开关打开且这一格有参与聚合的至少两个样本时，在数值下面小字补 ±sd；n 列不补。
+const spreadText=(row,index)=>{if(!props.std)return '';const metric=props.columns[index]?.[1];if(metric==='n')return '';const value=row.sd?.[index];return typeof value==='number'&&Number.isFinite(value)?numberText(value):''}
 // 同列最优/次优：误差指标越小越优，并列同标；n 是样本数不参与，混机行既不标注也不参与比较。
 const marks=computed(()=>props.columns.map(([,metric],index)=>{
   const map=new Map()
@@ -68,7 +71,7 @@ function pick(ri,index,row){emit('pick',{row:ri,col:index,dataset:props.columns[
 <tbody><tr v-for="(row,ri) in rows" :key="ri" :class="{baseline:row.origin==='baseline'}">
 <td v-for="(cell,ci) in (row.lead||[])" :key="'lead-'+ci" class="nowrap"><button v-if="cell.runId" class="link ellip" v-tip="cell.tip" @click="$emit('openTask',cell.taskId,cell.runId)">{{cell.text}}</button><span v-else class="ellip" v-tip="cell.tip">{{cell.text}}</span></td>
 <td v-for="l in labels" :key="'value-'+l"><template v-if="l==='Model'&&row.origin==='baseline'">{{row.label[l]??'—'}}<span class="tag lit">文献</span></template><template v-else-if="l==='Model'&&row.clickable"><button class="link" v-tip="row.tip" @click="$emit('model',row)">{{row.label[l]??'—'}}</button></template><template v-else>{{row.label[l]??'—'}}</template></td>
-<td v-for="([dataset,metric],i) in columns" :key="'cell-'+i" class="number cell" :class="{on:active&&active.row===ri&&active.col===i,best:rank(ri,i)==='best',second:rank(ri,i)==='second'}" role="button" tabindex="0" v-tip="cellTip?cellTip(row,i):'点击查看这一格对应的来源运行'" @click="pick(ri,i,row)" @keydown.enter="pick(ri,i,row)">{{cellText(row,i)}}</td>
+<td v-for="([dataset,metric],i) in columns" :key="'cell-'+i" class="number cell" :class="{on:active&&active.row===ri&&active.col===i,best:rank(ri,i)==='best',second:rank(ri,i)==='second'}" role="button" tabindex="0" v-tip="cellTip?cellTip(row,i):'点击查看这一格对应的来源运行'" @click="pick(ri,i,row)" @keydown.enter="pick(ri,i,row)">{{cellText(row,i)}}<small class="sd" v-if="spreadText(row,i)">±{{spreadText(row,i)}}</small></td>
 <td v-if="notes">{{row.note||''}}</td>
 </tr></tbody>
 </table>
@@ -83,6 +86,8 @@ td.number{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
 /* 同列比较标注：最优加粗、次优加下划线（不加斜体），表头不参与比较；加粗不改变右对齐，右缘仍与表头齐平。 */
 td.best{font-weight:700}
 td.second{text-decoration:underline}
+/* 标准差小字：接在数值下面独占一行，不参与加粗与下划线，避免改变主数值的标注观感。 */
+td.number small.sd{display:block;font-size:12px;line-height:1.2;font-weight:400;text-decoration:none;color:#6b7a80}
 /* 文献基准混排：基准行用浅底、斜体模型名和「文献」细标区分，最优/次优标注仍然生效。 */
 tr.baseline td{background:#f7f9f9;color:#4c6068}
 tr.baseline td:first-child{font-style:italic}

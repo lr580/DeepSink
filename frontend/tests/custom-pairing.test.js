@@ -102,6 +102,41 @@ test('自选运行左栏的搜索、批量与基准入口只筛候选', async ()
   assert.doesNotMatch(source, /只看数值，不判配对/)
 })
 
+test('服务器口径二维切换与标准差开关写进地址栏并随视图保存', async () => {
+  const source = await readFile(new URL('../src/Results.vue',import.meta.url),'utf8')
+  const matrix = await readFile(new URL('../src/ComparisonMatrix.vue',import.meta.url),'utf8')
+  const menus = await readFile(new URL('../src/ResultFilterMenus.vue',import.meta.url),'utf8')
+  // 合并开关默认勾选，服务器多选默认两台都勾；都写进地址栏，随成果视图回放。
+  assert.match(source, /customMerge=ref\(q\.smerge!=='0'\)/)
+  assert.match(source, /customServerPicks=ref\(/)
+  assert.match(source, /:Object\.keys\(hosts\)/)
+  assert.match(source, /customStd=ref\(q\.std==='1'\)/)
+  assert.match(source, /customMerge\.value=next\.smerge!=='0'/)
+  assert.match(source, /customStd\.value=next\.std==='1'/)
+  assert.match(source, /smerge:customMerge\.value\?'1':'0'/)
+  assert.match(source, /std:customStd\.value\?'1':''/)
+  // 取数与导出同一口径：合并传 smerge，只勾一台时传 server，标准差传 std。
+  assert.match(source, /if\(customMerge\.value\)query\.set\('smerge','1'\)/)
+  assert.match(source, /if\(customServerPicks\.value\.length===1\)query\.set\('server',customServerPicks\.value\[0\]\)/)
+  assert.match(source, /if\(customStd\.value\)query\.set\('std','1'\)/)
+  // 合并表单元格支持标准差第二行；合并时服务器列收起，来源机器与聚合样本数只在指标悬停里说明。
+  assert.match(source, /:std="customStd"/)
+  assert.match(matrix, /const spreadText=/)
+  assert.match(matrix, /small class="sd"/)
+  assert.match(source, /参与聚合 n='\+n/)
+  assert.match(source, /执行机：'\+row\.servers\.map\(hostName\)/)
+  assert.doesNotMatch(source, /（混机）/)
+  // 服务器改成与 Seed、数据集一致的多选下拉（带全选/清空），不再是平铺复选框。
+  assert.match(source, /:servers="Object\.keys\(hosts\)" :server-picks="customServerPicks"/)
+  assert.match(source, /@update:server-picks="customServerPicks=\$event"/)
+  assert.doesNotMatch(source, /<div class="server-picks"/)
+  assert.match(menus, /@click="selectAllServers">全选/)
+  assert.match(menus, /@click="clearServers">清空/)
+  // 按运行视图一次 run 一行，机器与开始时间固定保留。
+  assert.match(source, /<th>服务器<span class="col-grip"><\/span><\/th><th>时间/)
+  assert.match(source, /clockTime\(row\.started_at\)/)
+})
+
 test('运行记录不再把轮次、服务器与结果做成列', async () => {
   const source = await readFile(new URL('../src/Results.vue',import.meta.url),'utf8')
   const table = /<tbody><tr v-for="\{task,run\} in runRowsSorted"[\s\S]*?<\/tbody>/.exec(source)

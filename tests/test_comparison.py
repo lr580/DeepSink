@@ -894,25 +894,28 @@ class CustomComparisonTests(unittest.TestCase):
         self.assertEqual((name, media), ('custom-3-runs-overall-matrix-value.json', 'application/json; charset=utf-8'))
         self.assertEqual((md_name, md_media), ('custom-3-runs-overall-matrix-value.md', 'text/markdown; charset=utf-8'))
         self.assertEqual(payload['columns'], [['SD', 'MAE'], ['SD', 'MAPE'], ['SD', 'RMSE']])
-        self.assertEqual([row['label'] for row in payload['rows']], [{'Model': 'V3', 'Condition': 'full', 'Seed': 42, 'Server': 'new'}, {'Model': 'V3', 'Condition': 'full', 'Seed': 42, 'Server': 'old'}, {'Model': 'V3', 'Condition': 'full', 'Seed': 43, 'Server': 'old'}])
-        self.assertTrue(all(row['mixed'] for row in payload['rows']))
+        # 默认按执行机分行：同一（模型 × 条件）在新旧两台机器上各占一行，server 列用于区分行。
+        self.assertEqual([row['label'] for row in payload['rows']], [{'Model': 'V3', 'Condition': 'full', 'Server': 'new'}, {'Model': 'V3', 'Condition': 'full', 'Server': 'old'}])
+        self.assertFalse(any(row['mixed'] for row in payload['rows']))
+        self.assertEqual([row['seeds'] for row in payload['rows']], [{'SD': [42]}, {'SD': [42, 43]}])
         self.assertIn('SD MAE', md_body.decode('utf-8'))
-        self.assertIn('（混机）', md_body.decode('utf-8'))
-        # 合并表 CSV 与页面同列：固定标签列后按数据集并排指标，缺值留空，不再带差值列。
+        self.assertIn('| V3 | full | old |', md_body.decode('utf-8'))
+        self.assertNotIn('（混机）', md_body.decode('utf-8'))
+        # 合并表 CSV 与页面同列：固定标签列后按数据集并排指标，缺值留空，不再带 n 与差值列。
         header = csv_body.splitlines()[0].split(',')
-        self.assertEqual(header, ['Model', 'Condition', 'Seed', 'Server', 'SD-MAE', 'SD-MAPE (%)', 'SD-RMSE'])
+        self.assertEqual(header, ['Model', 'Condition', 'Server', 'SD-MAE', 'SD-MAPE (%)', 'SD-RMSE'])
         self.assertNotIn('delta', csv_body)
-        self.assertIn('混机 · old', csv_body)
+        self.assertIn('V3,full,old', csv_body)
         from io import BytesIO
         from openpyxl import load_workbook
         workbook = load_workbook(BytesIO(book))
         self.addCleanup(workbook.close)
         self.assertEqual(workbook.sheetnames, ['merged', 'values', 'deltas'])
-        self.assertEqual([workbook['merged'].cell(1, column).value for column in (1, 2, 5)], ['Model', 'Condition', 'SD'])
-        self.assertEqual({str(item) for item in workbook['merged'].merged_cells.ranges}, {'A1:A2', 'B1:B2', 'C1:C2', 'D1:D2', 'E1:G1'})
-        self.assertEqual([workbook['merged'].cell(2, column).value for column in (5, 6, 7)], ['MAE', 'MAPE (%)', 'RMSE'])
+        self.assertEqual([workbook['merged'].cell(1, column).value for column in (1, 2, 3, 4)], ['Model', 'Condition', 'Server', 'SD'])
+        self.assertEqual({str(item) for item in workbook['merged'].merged_cells.ranges}, {'A1:A2', 'B1:B2', 'C1:C2', 'D1:F1'})
+        self.assertEqual([workbook['merged'].cell(2, column).value for column in (4, 5, 6)], ['MAE', 'MAPE (%)', 'RMSE'])
         self.assertEqual(workbook['values'].cell(2, 1).value, 'run-base')
-        self.assertEqual(workbook['values'].cell(2, 11).value, '基准')
+        self.assertEqual(workbook['values'].cell(2, 12).value, '基准')
         self.assertEqual([cell.value for cell in workbook['deltas'][2]][:4], ['run-43', 43, '否', 'seed 不一致：候选 43，基准 42'])
         self.assertEqual([cell.value for cell in workbook['deltas'][3]][:4], ['run-42b', 42, '否', '执行机 不一致：候选 new，基准 old'])
         self.assertTrue(all(cell.value is None for cell in list(workbook['deltas'][3])[4:]))
@@ -925,35 +928,36 @@ class CustomComparisonTests(unittest.TestCase):
         with mock.patch('deepsink.task_store.is_legacy', return_value=False), mock.patch('deepsink.task_store.select_tasks', return_value=custom_sample()), mock.patch('deepsink.plan_store.select_plans', return_value=[]):
             csv_body = export_custom('unused.db', runs=runs, base='run-base', fmt='csv', baseline=False).decode('utf-8-sig')
             name, media, body = export_download('unused.db', {'mode': ['custom'], 'format': ['markdown'], 'runs': [','.join(runs)], 'base': ['run-base'], 'baseline': ['0'], 'custom_view': ['delta'], 'digits': ['2']})
-        self.assertEqual(csv_body.splitlines()[0].split(',')[:3], ['Model', 'Condition', 'Seed'])
+        self.assertEqual(csv_body.splitlines()[0].split(',')[:2], ['Model', 'Condition'])
+        # 三条运行都在同一台机器上时服务器列不占位；Server 列只在跨机时出现。
+        self.assertNotIn('Server', csv_body.splitlines()[0].split(','))
         self.assertNotIn('Δ', csv_body)
         self.assertTrue(name.endswith('-value.md'), name)
         self.assertIn('| Model |', body.decode('utf-8'))
         data = custom_comparison(custom_sample(), runs=runs, base='run-base')
-        fixed = [cell.strip() for cell in custom_run_markdown(data, view='value', show_pairing=False, show_server=False).splitlines()[0].strip().strip('|').split('|')]
+        fixed = [cell.strip() for cell in custom_run_markdown(data, view='value', show_pairing=False).splitlines()[0].strip().strip('|').split('|')]
         self.assertEqual(fixed[:2], ['运行', 'Seed'])
         self.assertNotIn('角色', fixed)
         self.assertNotIn('配对', fixed)
-        self.assertNotIn('服务器', fixed)
+        # 机器与开始时间是证据视图的固定列，关闭基准开关也不收起。
+        self.assertIn('服务器', fixed)
+        self.assertIn('时间', fixed)
         self.assertIn('Overall MAE', fixed)
 
     def test_custom_markdown_export_follows_page_values_and_marks(self):
-        """自选合并表 Markdown 与页面同源：同机同 seed 取均值并标 n，最优加粗、次优下划线，n 列不参与比较。"""
+        """自选合并表 Markdown 与页面同源：一个（模型 × 条件）一行，同机同 seed 先取均值再按 seed 聚合，不再单列 n。"""
         from deepsink.comparison import custom_comparison, custom_matrix, custom_matrix_markdown
         data = custom_comparison(custom_sample(), runs=['run-base', 'run-half', 'run-43'], base='run-base')
         cells = lambda line: [cell.strip() for cell in line.strip().strip('|').split('|')]
         lines = custom_matrix_markdown(dict(custom_matrix(data, scope='overall', view='value'), view='value')).splitlines()
-        self.assertEqual(cells(lines[0]), ['Model', 'Condition', 'Seed', 'SD MAE', 'SD MAPE (%)', 'SD RMSE', 'SD n'])
-        rows = {row[2]: row for row in (cells(line) for line in lines[2:])}
-        # seed 42 的两条同机运行取均值（2 与 4 平均 3）并标 n=2，seed 43 更优因此加粗，seed 42 次优加下划线。
-        self.assertEqual(rows['42'][3:], ['<u>3.00</u>', '<u>15.00</u>', '<u>4.00</u>', '2'])
-        self.assertEqual(rows['43'][3:], ['**2.00**', '**10.00**', '**3.00**', '1'])
+        self.assertEqual(cells(lines[0]), ['Model', 'Condition', 'SD MAE', 'SD MAPE (%)', 'SD RMSE'])
+        # seed 42 的两条同机运行先均值到 3，再与 seed 43 的 2 聚成 2.50；单行因此都是最优标注。
+        self.assertEqual(cells(lines[2])[2:], ['**2.50**', '**12.50**', '**3.50**'])
         delta = custom_matrix_markdown(dict(custom_matrix(data, scope='overall', view='delta'), view='delta'))
         self.assertEqual(cells(delta.splitlines()[0]), ['Model', 'Condition', 'SD ΔMAE', 'SD MAPE Δ (pp)', 'SD ΔRMSE'])
         self.assertIn('**+2.00**', delta)
         zero = custom_matrix_markdown(dict(custom_matrix(data, scope='overall', view='value'), view='value'), digits=0)
-        self.assertIn('**2** | **10** | **3**', zero)
-        self.assertIn('<u>3</u>', zero)
+        self.assertIn('**2.5** | **12.5** | **3.5**', zero)
         empty = custom_comparison(custom_sample(), runs=['run-none'])
         with self.assertRaisesRegex(ValueError, '可并排的指标'):
             custom_matrix_markdown(dict(custom_matrix(empty, scope='overall', view='value'), view='value'))
@@ -978,19 +982,42 @@ class CustomComparisonTests(unittest.TestCase):
         markdown = custom_matrix_markdown(dict(blank, view='value'))
         self.assertIn('| — | — | — |', markdown)
 
-    def test_custom_matrix_keeps_cross_machine_rows_separate_and_out_of_marks(self):
-        """跨机运行不并入均值，单独成行标混机并不参与最优/次优；单机结果仍按列比较。"""
+    def test_custom_matrix_splits_machines_by_default_and_merges_on_demand(self):
+        """默认按执行机分行（不标混机），合并后跨机聚成一行、记录来源机器并排除在最优/次优之外。"""
         from deepsink.comparison import custom_comparison, custom_matrix, custom_matrix_markdown
         tasks = [self.custom_task(0, 'SD', 42, 'run-old', 'old', 2.0), self.custom_task(1, 'SD', 42, 'run-new', 'new', 1.0), self.custom_task(2, 'SD', 42, 'run-solo', 'solo', 5.0, 'other')]
-        matrix = custom_matrix(custom_comparison(tasks, runs=['run-old', 'run-new', 'run-solo'], base='run-old'), scope='overall', view='value')
-        mixed = [row for row in matrix['rows'] if row['mixed']]
-        self.assertEqual([(row['label']['Server'], row['values'][0]) for row in mixed], [('new', 1.0), ('old', 2.0)])
-        solo = [row for row in matrix['rows'] if not row['mixed']][0]
-        self.assertIsNone(solo['label'].get('Server'))
-        markdown = custom_matrix_markdown(dict(matrix, view='value'))
-        self.assertIn('| **5.00** |', markdown)
-        self.assertNotIn('**1.00**', markdown)
-        self.assertNotIn('<u>2.00</u>', markdown)
+        data = custom_comparison(tasks, runs=['run-old', 'run-new', 'run-solo'], base='run-old')
+        split = custom_matrix(data, scope='overall', view='value')
+        self.assertEqual([(row['label']['Server'], row['values'][0], row['mixed']) for row in split['rows']], [('new', 1.0, False), ('old', 2.0, False), ('solo', 5.0, False)])
+        markdown = custom_matrix_markdown(dict(split, view='value'))
+        self.assertIn('| **1.00** |', markdown)
+        self.assertIn('<u>2.00</u>', markdown)
+        merged = custom_matrix(data, scope='overall', view='value', merge_servers=True)
+        mixed = [row for row in merged['rows'] if row['mixed']][0]
+        # 合并开启时整列服务器收起，来源机器只留在行元数据里。
+        self.assertNotIn('Server', mixed['label'])
+        self.assertEqual((mixed['values'][0], mixed['servers'], mixed['n']), (1.5, ['new', 'old'], {'SD': 2}))
+        self.assertAlmostEqual(mixed['sd'][0], 0.7071067811865476)
+        # 混机行不参与也不被标注：单机行 5.00 仍是最优，1.50 不加粗。
+        text = custom_matrix_markdown(dict(merged, view='value'))
+        self.assertIn('| **5.00** |', text)
+        self.assertNotIn('**1.50**', text)
+        self.assertNotIn('（混机）', text)
+
+    def test_custom_matrix_aggregates_duplicates_before_merging_seeds(self):
+        """同一执行机同一 seed 的重复运行先取均值再参与 seed 聚合，样本数与标准差都按组后口径。"""
+        from deepsink.comparison import custom_comparison, custom_matrix
+        tasks = [self.custom_task(0, 'SD', 42, 'run-a', 'old', 2.0), self.custom_task(1, 'SD', 42, 'run-b', 'old', 4.0), self.custom_task(2, 'SD', 43, 'run-c', 'old', 6.0), self.custom_task(3, 'SD', 42, 'run-d', 'new', 1.0)]
+        data = custom_comparison(tasks, runs=['run-a', 'run-b', 'run-c', 'run-d'], base='run-a')
+        merged = custom_matrix(data, scope='overall', view='value', merge_servers=True)['rows'][0]
+        # (old,42) 重复运行先均值到 3，(old,43) 为 6，(new,42) 为 1，再三个组等权平均。
+        self.assertAlmostEqual(merged['values'][0], 10 / 3)
+        self.assertEqual((merged['n'], merged['seeds'], merged['servers']), ({'SD': 3}, {'SD': [42, 43]}, ['new', 'old']))
+        self.assertAlmostEqual(merged['sd'][0], 2.516611478423583)
+        split = [row for row in custom_matrix(data, scope='overall', view='value')['rows'] if row['label'].get('Server') == 'old'][0]
+        self.assertAlmostEqual(split['values'][0], 4.5)
+        self.assertAlmostEqual(split['sd'][0], 2.1213203435596424)
+        self.assertFalse(split['mixed'])
 
     def test_custom_matrix_condition_falls_back_to_plan_rule_then_original_model(self):
         """条件依次取运行登记、所属计划的 comparison 规则，最后落到「原始模型」并在行尾标注未标注。"""
@@ -1005,19 +1032,60 @@ class CustomComparisonTests(unittest.TestCase):
         self.assertEqual(ruled['rows'][0]['label']['Condition'], 'V3 输入 [0,1]')
         self.assertEqual(ruled['rows'][0]['note'], '')
 
-    def test_custom_filters_narrow_runs_and_seed_column_follows_filter(self):
-        """页头的 seed、实验模型、数据集与服务器筛选只收窄结果行；只剩一个 seed 时 Seed 列自动收起。"""
+    def test_custom_filters_narrow_runs_and_server_column_follows_scope(self):
+        """页头的 seed、实验模型、数据集与服务器筛选只收窄结果行；只剩一台机器时 Server 列自动收起。"""
         from deepsink.comparison import custom_comparison, custom_matrix, load_custom_view
-        data = custom_comparison(custom_sample(), runs=['run-base', 'run-half', 'run-43'], base='run-base')
-        self.assertIn('Seed', custom_matrix(data, scope='overall', view='value')['rows'][0]['label'])
-        single = [row for row in data['runs'] if row['seed'] == 42]
-        self.assertNotIn('Seed', custom_matrix(dict(data, runs=single), scope='overall', view='value')['rows'][0]['label'])
+        data = custom_comparison(custom_sample(), runs=['run-base', 'run-42b', 'run-43'], base='run-base')
+        labels = custom_matrix(data, scope='overall', view='value')['rows']
+        self.assertEqual([row['label'].get('Server') for row in labels], ['new', 'old'])
+        self.assertNotIn('Seed', labels[0]['label'])
+        single = [row for row in data['runs'] if row['seed'] == 43]
+        single_labels = custom_matrix(dict(data, runs=single), scope='overall', view='value')['rows'][0]['label']
+        self.assertNotIn('Server', single_labels)
+        self.assertNotIn('Seed', single_labels)
         with mock.patch('deepsink.task_store.is_legacy', return_value=False), mock.patch('deepsink.task_store.select_tasks', return_value=custom_sample()), mock.patch('deepsink.plan_store.select_plans', return_value=[]):
             narrowed = load_custom_view('unused.db', runs=['run-base', 'run-43'], base='run-base', seeds=(43,))
+            only_new = load_custom_view('unused.db', runs=['run-base', 'run-42b'], base='run-base', servers=('new',))
             empty = load_custom_view('unused.db', runs=['run-base', 'run-43'], base='run-base', datasets=('GLA',))
         self.assertEqual([row['run_id'] for row in narrowed['runs']], ['run-43'])
         self.assertEqual(narrowed['columns'], [['SD', 'MAE'], ['SD', 'MAPE'], ['SD', 'RMSE']])
+        self.assertEqual([row['run_id'] for row in only_new['runs']], ['run-42b'])
+        self.assertEqual(only_new['rows'][0]['label'], {'Model': 'V3', 'Condition': 'full'})
         self.assertEqual(empty['columns'], [])
+
+    def test_custom_data_reads_merge_and_server_scope(self):
+        """页面接口按 smerge 切换跨机合并，server 只保留勾选机器；合并行回传来源机器与 seed 列表。"""
+        from deepsink.web.service import custom_data
+        runs = ['run-base', 'run-43', 'run-42b']
+        with mock.patch('deepsink.task_store.is_legacy', return_value=False), mock.patch('deepsink.task_store.select_tasks', return_value=custom_sample()), mock.patch('deepsink.plan_store.select_plans', return_value=[]):
+            split = custom_data('unused.db', {'runs': [','.join(runs)], 'base': ['run-base']})
+            merged = custom_data('unused.db', {'runs': [','.join(runs)], 'base': ['run-base'], 'smerge': ['1']})
+            only_new = custom_data('unused.db', {'runs': [','.join(runs)], 'base': ['run-base'], 'server': ['new']})
+        self.assertEqual([row['label'].get('Server') for row in split['rows']], ['new', 'old'])
+        self.assertFalse(any(row['mixed'] for row in split['rows']))
+        self.assertTrue(all(row['mixed'] for row in merged['rows']))
+        self.assertEqual(merged['rows'][0]['servers'], ['new', 'old'])
+        self.assertEqual(merged['rows'][0]['seeds'], {'SD': [42, 43]})
+        self.assertEqual(only_new['rows'][0]['values'], [2.0, 10.0, 3.0])
+        self.assertEqual(only_new['rows'][0]['n'], {'SD': 1})
+
+    def test_custom_exports_show_sample_std_when_switched_on(self):
+        """显示标准差时四种导出与页面同源：主数值下补 ±样本标准差（n−1），不足两个样本不加。"""
+        from deepsink.comparison import _custom_workbook, custom_comparison, custom_matrix, custom_matrix_csv, custom_matrix_latex, custom_matrix_markdown
+        tasks = [self.custom_task(0, 'SD', 42, 'run-a', 'old', 2.0), self.custom_task(1, 'SD', 43, 'run-b', 'old', 4.0)]
+        full = custom_comparison(tasks, runs=['run-a', 'run-b'])
+        data = dict(custom_matrix(full, scope='overall', view='value'), view='value', scopes=full['scopes'], metrics=full['metrics'], runs=full['runs'])
+        self.assertIn('**3.00<br>±1.41**', custom_matrix_markdown(data, show_std=True))
+        self.assertIn('3.0±1.4142135623730951', custom_matrix_csv(data, show_std=True).splitlines()[1])
+        self.assertIn(r'3.00 $\pm$ 1.41', custom_matrix_latex(data, show_std=True))
+        from io import BytesIO
+        from openpyxl import load_workbook
+        workbook = load_workbook(BytesIO(_custom_workbook(data, show_std=True)))
+        self.addCleanup(workbook.close)
+        self.assertEqual(workbook['merged'].cell(3, 3).value, '3.00\n±1.41')
+        self.assertEqual(workbook['merged'].cell(3, 5).value, '4.00\n±1.41')
+        # 关闭开关时导出保持原来的单行数值，不带 ±。
+        self.assertNotIn('±', custom_matrix_markdown(data))
 
     def test_custom_matrix_merges_selected_baselines_into_the_same_columns(self):
         """勾选的文献基准与自选运行合进同一张表，参与同列最优/次优，并标注来源。"""

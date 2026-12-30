@@ -28,7 +28,9 @@ function clear(){emit('update:models',[])}
 </template>
 <style scoped>
 .baseline-models{display:inline-flex;align-items:center;gap:6px;flex:0 0 auto}
-.baseline-set{display:inline-flex;gap:0;border:1px solid #cfd9dc;border-radius:6px;overflow:hidden;background:#fff}
+/* 基准集三个按钮与基准模型下拉都不压缩：宽度不够时整组换行，文字保持完整。 */
+.baseline-set{display:inline-flex;gap:0;border:1px solid #cfd9dc;border-radius:6px;overflow:hidden;background:#fff;flex:0 0 auto}
+.baseline-menu{flex:0 0 auto}
 .baseline-set button{border:0;border-right:1px solid #dfe6e7;border-radius:0;background:#fff;color:#41545c;padding:0 12px;font-size:16.5px}
 .baseline-set button:last-child{border-right:0}
 .baseline-set button.on{background:#e1f0e9;color:#126450;font-weight:600}

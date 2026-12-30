@@ -340,13 +340,23 @@ def dataset_scope(params):
 
 
 def custom_data(db, params):
-    """读取自选运行，返回与按计划看同构的多数据集矩阵、逐运行明细与相对基准的差值。"""
+    """读取自选运行，返回与按计划看同构的多数据集矩阵、逐运行明细与相对基准的差值；smerge=1 时跨执行机合并。"""
     runs = [part for value in params.get('runs', []) for part in value.split(',') if part]
     view = (params.get('custom_view') or ['value'])[0]
     if view not in ('delta', 'value'):
         raise ValueError('自选视图仅支持 delta 或 value')
     scope = (params.get('scope') or ['overall'])[0]
-    return load_custom_view(db, runs=runs, base=(params.get('base') or [''])[0], scope=scope, view=view, baselines=custom_baselines(params), seeds=seed_scope(params), models=model_scope(params), datasets=dataset_scope(params), servers=params.get('server', []))
+    return load_custom_view(db, runs=runs, base=(params.get('base') or [''])[0], scope=scope, view=view, baselines=custom_baselines(params), seeds=seed_scope(params), models=model_scope(params), datasets=dataset_scope(params), servers=params.get('server', []), merge_servers=merge_servers(params))
+
+
+def merge_servers(params):
+    """读取自选运行的服务器口径：smerge=1 表示跨执行机合并成一行，缺省按执行机分行。"""
+    return (params.get('smerge') or ['0'])[0] in ('1', 'true', 'True')
+
+
+def show_std(params):
+    """读取自选运行的标准差开关：std=1 时页面、导出与成果视图都显示 ±样本标准差。"""
+    return (params.get('std') or ['0'])[0] in ('1', 'true', 'True')
 
 
 def custom_baselines(params):
@@ -465,7 +475,7 @@ def export_download(db, params):
             raise ValueError('自选视图仅支持 delta 或 value')
         layout = 'runs' if (params.get('cview') or ['matrix'])[0] == 'runs' else 'matrix'
         scope = (params.get('scope') or ['overall'])[0]
-        payload = export_custom(db, runs=runs, base=(params.get('base') or [''])[0], fmt=kind, view=view, digits=int(digits), baseline=baseline_switch(params), scope=scope, baselines=custom_baselines(params), layout=layout, seeds=seed_scope(params), models=model_scope(params), datasets=dataset_scope(params), servers=params.get('server', []))
+        payload = export_custom(db, runs=runs, base=(params.get('base') or [''])[0], fmt=kind, view=view, digits=int(digits), baseline=baseline_switch(params), scope=scope, baselines=custom_baselines(params), layout=layout, seeds=seed_scope(params), models=model_scope(params), datasets=dataset_scope(params), servers=params.get('server', []), merge_servers=merge_servers(params), show_std=show_std(params))
         suffix = 'md' if kind == 'markdown' else 'tex' if kind == 'latex' else kind
         effective = view if baseline_switch(params) else 'value'
         return (tagged(f'custom-{len(runs)}-runs-{scope}-{layout}-{effective}.{suffix}'), EXPORT_TYPES[suffix], payload)

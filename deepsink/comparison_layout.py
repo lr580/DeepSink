@@ -88,12 +88,14 @@ def single_sheet_rules(groups):
     return factors, next(iter(declared)) if len(declared) == 1 else ()
 
 
-def comparison_view(results, rows, factors, seeds, *, single_sheet=False, merge_duplicates=False):
+def comparison_view(results, rows, factors, seeds, *, single_sheet=False, merge_duplicates=False, merge_servers=False):
     """每个数据集占一组指标列；重复数据先按种子再按运行拆开。
 
-    merge_duplicates 供自选运行复用同一套透视：同一执行机、同一 seed 的多条取均值并记 n，
-    跨机不并入均值而是按执行机单独成行并标记混机（由调用方排除在最优/次优之外）。
-    返回行标签、数值矩阵、逐格来源和行元数据；行元数据记录来源类型、是否混机与每格样本数。
+    merge_duplicates 供自选运行复用同一套透视：一个（模型 × 条件）一行，各项指标按 seed 聚成均值。
+    merge_servers 为真时跨执行机并入同一行并记录来源机器（混机行由调用方排除在最优/次优之外），
+    为假时按执行机分行，便于直接对照同机结果。
+    返回行标签、数值矩阵、逐格来源和行元数据；行元数据记录来源类型、是否混机、每格样本数、
+    参与聚合的 seed 列表与样本标准差。
     """
     import pandas as pd
     schemes = defaultdict(lambda: defaultdict(list))
@@ -106,7 +108,7 @@ def comparison_view(results, rows, factors, seeds, *, single_sheet=False, merge_
         private_run = row['run_id'] if not row.get('condition') or None in values else None
         scheme = (row['model'], row.get('condition'), *values, private_run)
         schemes[scheme][row['dataset']].append((row, result.evaluateResult))
-    return _merged_view(schemes, rows, factors, seeds) if merge_duplicates else _expanded_view(schemes, rows, factors, seeds, single_sheet)
+    return _merged_view(schemes, rows, factors, seeds, merge_servers) if merge_duplicates else _expanded_view(schemes, rows, factors, seeds, single_sheet)
 
 
 def _metrics_mean(entries):
@@ -115,55 +117,60 @@ def _metrics_mean(entries):
     return ({metric: mean([getattr(score, metric.lower()) for score in scored]) for metric in ('MAE', 'MAPE', 'RMSE')} if scored else None), len(scored)
 
 
-def _merged_view(schemes, rows, factors, seeds):
-    """自选运行的合并透视：同机同 seed 取均值，跨机单独成行；文献基准行不参与混机判定。"""
+def _merged_view(schemes, rows, factors, seeds, merge_servers=False):
+    """自选运行的论文口径合并：一个（模型 × 条件）一行，各项指标按 seed 聚成均值。
+
+    merge_servers 为真时跨执行机并入同一行，来源机器只进行元数据（页面在单元格悬停里说明）；为假时按执行机分行，便于对照同机结果。
+    同一执行机同一 seed 的重复运行先取均值再参与聚合，避免重复运行被重复加权；文献基准行按来源单独成行。
+    返回行标签、数值矩阵、逐格来源和行元数据，行元数据记录来源类型、是否混机、每格样本数、
+    参与聚合的 seed 列表、来源机器与样本标准差；样本数只随元数据返回，不单独占一列。
+    """
     import pandas as pd
-    labels, records, sources, meta = [], [], [], []
     metrics = ('MAE', 'MAPE', 'RMSE')
-    show_seed = show_server = False
+    labels, records, sources, meta = [], [], [], []
     for scheme, datasets in schemes.items():
-        own = [(row, score) for entries in datasets.values() for row, score in entries if row.get('origin') != 'baseline']
-        servers = {row.get('server_id') for row, _ in own}
-        mixed = len(servers) > 1
-        # 同一数据集出现多个 seed 时按 seed 分行；只在每个数据集各有一个 seed 时横向并排。
-        seed_split = any(len({row['seed'] for row, _ in entries}) > 1 for entries in datasets.values())
-        show_seed |= seed_split
-        show_server |= mixed
+        # 行的身份只按执行机区分（合并模式不分机），seed 与重复运行都并进同一行的均值。
         lines = defaultdict(lambda: defaultdict(list))
         for dataset, entries in datasets.items():
-            buckets = defaultdict(list)
             for row, score in entries:
-                key = ('baseline', row.get('run_id'), None) if row.get('origin') == 'baseline' else ('own', row['seed'], row.get('server_id'))
-                buckets[key].append((row, score))
-            for (kind, seed, server), group in buckets.items():
-                lines[(kind, seed if seed_split else None, server if mixed else None)][dataset].extend(group)
-        for (kind, seed, server), cells in lines.items():
+                key = ('baseline', row.get('run_id'), None) if row.get('origin') == 'baseline' else ('own', None, None if merge_servers else row.get('server_id'))
+                lines[key][dataset].append((row, score))
+        for (kind, _, server), cells in lines.items():
             label = dict(zip(('Model', 'Condition', *factors), scheme[:-1]))
-            label['Seed'] = seed if kind == 'own' else None
+            record, counts, cell_seeds, cell_sd = {}, {}, {}, {}
+            line_servers = set()
+            for dataset, entries in cells.items():
+                # 同一执行机同一 seed 的多条先取均值，再与其它 seed 的均值一起算合并值。
+                groups = defaultdict(list)
+                for row, score in entries:
+                    groups[row.get('server_id'), row.get('seed')].append((row, score))
+                    if row.get('origin') != 'baseline' and row.get('server_id'):
+                        line_servers.add(row['server_id'])
+                means = [value for value in (_metrics_mean(scores)[0] for scores in groups.values()) if value]
+                for metric in metrics:
+                    record[dataset, metric] = mean([value[metric] for value in means]) if means else None
+                counts[dataset] = len(groups)
+                cell_seeds[dataset] = sorted({row.get('seed') for row, _ in entries if row.get('origin') != 'baseline' and row.get('seed') is not None})
+                cell_sd[dataset] = {metric: stdev([value[metric] for value in means]) for metric in metrics} if len(means) > 1 else None
+            merged_servers = sorted(line_servers)
             label['Server'] = server
             label['run_id'] = None
-            record, counts = {}, {}
-            for dataset, entries in cells.items():
-                values, count = _metrics_mean(entries)
-                counts[dataset] = count
-                for metric in metrics:
-                    record[dataset, metric] = None if values is None else values[metric]
-                record[dataset, 'n'] = count
             labels.append(label)
             records.append(record)
             sources.append({dataset: [row for row, _ in entries] for dataset, entries in cells.items()})
-            meta.append(dict(origin='baseline' if kind == 'baseline' else 'own', mixed=mixed, n=counts))
+            meta.append(dict(origin='baseline' if kind == 'baseline' else 'own', mixed=kind == 'own' and len(merged_servers) > 1, n=counts, seeds=cell_seeds, sd=cell_sd, servers=merged_servers))
     row_labels = pd.DataFrame(labels, dtype=object)
-    if not show_seed:
-        row_labels.drop(columns='Seed', inplace=True)
+    # 合并口径是整个服务器列收起（来源机器改由单元格悬停说明）；分行口径只有跨机时才需要服务器列区分行。
+    own_servers = {name for item in meta for name in item['servers']}
+    show_server = False if merge_servers else len(own_servers) > 1
     if not show_server:
         row_labels.drop(columns='Server', inplace=True)
     if row_labels['run_id'].isna().all():
         row_labels.drop(columns='run_id', inplace=True)
     row_labels.sort_values(list(row_labels.columns), kind='stable', na_position='last', inplace=True)
     datasets = ordered_datasets(row['dataset'] for row in rows)
-    # 只有确实出现同格重复时才补 n 列，单条运行的行保持与按计划看相同的列数。
-    stats = [*metrics] + (['n'] if any(count > 1 for record in meta for count in (record['n'] or {}).values()) else [])
+    # 样本数与 seed 列表只作为行元数据给页面悬停和导出说明，合并表本身不再单列 n。
+    stats = list(metrics)
     columns = pd.MultiIndex.from_product([datasets, stats], names=['dataset', 'metric'])
     view = pd.DataFrame(records).reindex(index=row_labels.index, columns=columns)
     order = list(row_labels.index)

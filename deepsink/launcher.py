@@ -1,4 +1,4 @@
-"""同时启动本机看板与调度器：先让旧调度器交出本机锁，再更换旧网页进程。"""
+"""同时启动本机看板与调度器：前台命令重启两者，`-b` 只补齐缺失的后台进程。"""
 
 import os
 import subprocess
@@ -74,26 +74,21 @@ def idle_controller(interval):
     raise ValueError('调度器仍在退出过程中，请稍后重试本命令')
 
 
-def start(port=8765, interval=30, python=None, wait=25):
-    """一条命令完成重启：先停调度器，再换网页，最后拉起独立调度器。"""
-    python = python or sys.executable
-    if interval < 5:
-        raise ValueError('调度器轮询间隔至少为 5 秒')
-    if not Path(config.DEFAULT_DB).is_file():
-        ensure_database(config.DEFAULT_DB)
-    idle_controller(interval)
-    stop_web(port)
+def wait_web(port, wait, out_path, err_path):
+    """等看板接口返回 200，返回站点根地址；超时用首行日志说明原因。"""
     base = f'http://127.0.0.1:{port}'
-    pid, web_out, web_err = web_control.start(port, python)
     deadline = time.monotonic() + wait
     status, _ = web_control.probe(base + '/api/board')
     while status != 200 and time.monotonic() < deadline:
         time.sleep(0.3)
         status, _ = web_control.probe(base + '/api/board')
     if status != 200:
-        raise ValueError(f'看板未在 {wait} 秒内就绪：{web_control.first_line(web_err) or web_control.first_line(web_out) or "无输出"}')
-    print(f'看板已启动：PID {pid}，{base}/', flush=True)
-    print(f'启动横幅：{web_control.first_line(web_out) or "未知"}', flush=True)
+        raise ValueError(f'看板未在 {wait} 秒内就绪：{web_control.first_line(err_path) or web_control.first_line(out_path) or "无输出"}')
+    return base
+
+
+def ensure_controller(interval, python):
+    """拉起独立调度器并核对存活，返回两个日志路径；同库已有 controller 时只提示。"""
     controller, ctl_out, ctl_err = spawn(['deepsink', 'controller', 'run', '--interval', str(interval)], 'controller', python)
     time.sleep(3)
     if controller.poll() is not None:
@@ -104,9 +99,60 @@ def start(port=8765, interval=30, python=None, wait=25):
             raise ValueError(f'调度器启动失败（退出码 {controller.returncode}）：{detail}；日志 {ctl_err}')
     else:
         print(f'调度器已启动：PID {controller.pid}，轮询间隔 {interval} 秒', flush=True)
+    return ctl_out, ctl_err
+
+
+def board_pid(port):
+    """同端口看板进程的进程号；没有命中时返回 None。"""
+    for row in web_control.processes():
+        if web_control.matches(row['command'], port):
+            return row['pid']
+    return None
+
+
+def start(port=8765, interval=30, python=None, wait=25):
+    """一条命令完成重启：先停调度器，再换网页，最后拉起独立调度器。"""
+    python = python or sys.executable
+    if interval < 5:
+        raise ValueError('调度器轮询间隔至少为 5 秒')
+    if not Path(config.DEFAULT_DB).is_file():
+        ensure_database(config.DEFAULT_DB)
+    idle_controller(interval)
+    stop_web(port)
+    pid, web_out, web_err = web_control.start(port, python)
+    base = wait_web(port, wait, web_out, web_err)
+    print(f'看板已启动：PID {pid}，{base}/', flush=True)
+    print(f'启动横幅：{web_control.first_line(web_out) or "未知"}', flush=True)
+    ctl_out, ctl_err = ensure_controller(interval, python)
     print(f'日志：{web_out.relative_to(config.PROGRAM_ROOT)} / {web_err.relative_to(config.PROGRAM_ROOT)}', flush=True)
     print(f'      {ctl_out.relative_to(config.PROGRAM_ROOT)} / {ctl_err.relative_to(config.PROGRAM_ROOT)}', flush=True)
     print(f'打开 {base}/，到「进行中任务」查看调度器状态。', flush=True)
+
+
+def start_background(port=8765, interval=30, python=None, wait=25):
+    """后台启动：只补齐尚未运行的服务，已在运行时提示后直接退出，不重启旧进程。"""
+    python = python or sys.executable
+    if interval < 5:
+        raise ValueError('调度器轮询间隔至少为 5 秒')
+    base = f'http://127.0.0.1:{port}'
+    if web_control.probe(base + '/api/board')[0] == 200:
+        print(f'看板已在运行：PID {board_pid(port) or "未知"}，{base}/；未启动第二份。', flush=True)
+    else:
+        if not web_control.port_free(port):
+            raise ValueError(f'端口 {port} 已被其他进程占用（PID {board_pid(port) or "未知"}），未启动第二份；先执行 deepsink stop 或手工清理')
+        if not Path(config.DEFAULT_DB).is_file():
+            ensure_database(config.DEFAULT_DB)
+        pid, web_out, web_err = web_control.start(port, python)
+        base = wait_web(port, wait, web_out, web_err)
+        print(f'看板已在后台启动：PID {pid}，{base}/', flush=True)
+        print(f'启动横幅：{web_control.first_line(web_out) or "未知"}', flush=True)
+        print(f'日志：{web_out.relative_to(config.PROGRAM_ROOT)} / {web_err.relative_to(config.PROGRAM_ROOT)}', flush=True)
+    if Controller(config.DEFAULT_DB).status().get('running'):
+        print('调度器已在运行，未重复启动。', flush=True)
+    else:
+        ctl_out, ctl_err = ensure_controller(interval, python)
+        print(f'日志：{ctl_out.relative_to(config.PROGRAM_ROOT)} / {ctl_err.relative_to(config.PROGRAM_ROOT)}', flush=True)
+    print(f'关闭终端窗口不影响已启动的后台进程；需要换用新代码时执行前台 deepsink start。打开 {base}/', flush=True)
 
 
 def stop(port=8765):

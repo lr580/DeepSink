@@ -114,12 +114,39 @@ def candidates(entry, outputs):
 
 def audit_metadata(audit):
     """保留自动审核结论与失败原因，详细日志和校验清单留在执行机。"""
-    fields = ('passed', 'epochs', 'train_epochs', 'val_epochs', 'train_epoch_count',
+    fields = ('audit_kind', 'audited_at', 'passed', 'epochs', 'train_epochs', 'val_epochs', 'train_epoch_count',
               'val_epoch_count', 'test_calls', 'validation_calls', 'test_count', 'final_test_count',
               'finished_at', 'resumed', 'resume_epoch', 'cache_unchanged', 'source_and_dataset_unchanged',
               'source_commit', 'device', 'torch', 'wall_seconds', 'cache_fingerprint', 'cache_bytes', 'automatic_review', 'failed_stage', 'error', 'reason')
     values = audit.get('values', {}) if audit else {}
     return {k: values[k] for k in fields if isinstance(values.get(k), (bool, int, float, str))} or None
+
+
+def evidence_status(phase, state, audit, metric, metrics, sources):
+    """补审计须明确覆盖同一次历史失败且指标未变；普通旧报告不能覆盖失败。"""
+    values = (audit or {}).get('values', {})
+    status = BoardStatus.from_evidence(phase, has_metrics=bool(metric), audit_passed=values.get('passed') is True)
+    if status != BoardStatus.FAILED or values.get('passed') is not True or values.get('audit_kind') != 'posthoc_read_only':
+        return status
+    failure = values.get('original_failure')
+    if not isinstance(failure, dict) or failure.get('phase') != 'failed' or not state.get('job') or failure.get('job') != state['job'] or values.get('job') != state['job']:
+        return status
+    failure_time = state.get('time') or state.get('updated_at')
+    if not failure_time or state_time(failure.get('time')) != state_time(failure_time):
+        return status
+    try:
+        audited_at = datetime.fromisoformat(values['audited_at'])
+        stamps = [datetime.fromisoformat(value) for value in (failure_time, state.get('updated_at')) if value]
+        if audited_at.utcoffset() is None or any(stamp.utcoffset() is None or stamp >= audited_at for stamp in stamps):
+            return status
+    except (KeyError, TypeError, ValueError):
+        return status
+    if not metric or first_path(audit, 'metrics') != metric or not values.get('metrics_sha256') or values['metrics_sha256'] != sources.get(metric, {}).get('sha256'):
+        return status
+    actual = metric_values(metrics.get(metric))
+    if not actual or actual != metric_values(values.get('audited_metrics')):
+        return status
+    return BoardStatus.AUDIT_PASSED
 
 
 def dispatched_writer(dispatch, output, claimants, rows, sources):
@@ -338,7 +365,7 @@ def extract(report, documents, bindings=None, *, dispatches=None):
         config_meta = documents.get(config, {})
         if audit and audit['values'].get('passed') is False:
             phase = 'failed'
-        status = BoardStatus.from_evidence(phase, has_metrics=bool(metric), audit_passed=bool(audit and audit['values'].get('passed') is True))
+        status = evidence_status(phase, state, audit, metric, metrics, sources)
         audit_meta = audit_metadata(audit)
         task.runs.append(RunRef(stable('run', row), FileLocation(**row['location']),
             run_tag=row['values'].get('run_tag') or row['values'].get('tag'),
@@ -398,7 +425,7 @@ def extract(report, documents, bindings=None, *, dispatches=None):
         audit_meta = audit_metadata(audit)
         task.runs.append(RunRef(identity('run', loc), loc, output_dir=loc.path,
             log_path=log, epoch=state_epoch(state), started_at=state_started_at(state), finished_at=finished_at_of(audit_meta, state),
-            status=BoardStatus.from_evidence(phase, has_metrics=bool(metric), audit_passed=audit.get('values', {}).get('passed') is True), source_phase=phase,
+            status=evidence_status(phase, state, audit, metric, metrics, sources), source_phase=phase,
             config_path=paths.get(first_path(row, 'config')), result_path=paths.get(metric),
             metrics=metric_values(metrics.get(metric)), audit_meta=audit_meta, epoch_budget=values.get('epochs'),
             input_len=values.get('input_len', config_meta.get('input_len')),

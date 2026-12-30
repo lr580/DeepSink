@@ -49,6 +49,7 @@ DETAIL_FIELDS = frozenset(PATH_FIELDS) | {
 }
 # 审计仅保留查询与准入核对需要的摘录，源码/数据哈希清单仍通过原文件读取。
 AUDIT_FIELDS = {
+    'audit_kind', 'audited_at', 'original_failure',
     'automatic_review', 'failed_stage', 'error', 'reason',
     'test_calls', 'validation_calls', 'best_val_load', 'loaded_best_val_evidence',
     'own_best_val_checkpoint', 'cache_unchanged', 'source_and_dataset_unchanged',
@@ -393,6 +394,9 @@ class Scanner:
             record = self.record(source.kind, path)
             self.fields(record, data, '#')
             if source.kind == 'audit':
+                if data.get('audit_kind') == 'posthoc_read_only':
+                    record.values['audited_metrics'] = metric_values(data.get('values'))
+                    record.field_sources['audited_metrics'] = self.location(path, '#/values')
                 for key in sorted(AUDIT_FIELDS & data.keys()):
                     record.values[key] = data[key]
                     record.field_sources[key] = self.location(path, '#/' + _pointer(key))

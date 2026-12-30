@@ -125,6 +125,7 @@ deepsink note T1 --text '人工核验：指标与日志一致'
 - `status` 使用英文枚举，`source_phase` 保留原件的 `phase` 或 `state`。要确认当前进程，查看网页的现场采样。[状态流转](board_help.md#状态流转) · [BoardStatus 定义](../deepsink/models.py)
   - `defined` 表示任务只有定义。运行可能经历 `queued → cache_preparing → cache_ready → waiting_for_gpu → training_started → completed`，采样可跳过中间阶段。暂停后接续会建立新运行。
   - `metrics_available` 表示已采到指标，`audit_passed` 表示原审计报告通过。`output_ambiguous` 表示输出归属待核对，`unknown` 表示阶段未知。正式结果按研究项目的评估协议核验。[BasicTS 严格 V3 消融协议](../../docs/strict_v3_ablation_protocol.md)
+  - 历史收尾失败后，只读补审计（`audit_kind=posthoc_read_only`）明确通过、`original_failure` 的任务及失败时刻与状态原件一致、`audited_at` 晚于失败及状态更新时间，且指标路径、SHA256 和报告内数值均匹配时，显示 `audit_passed`；`source_phase=failed` 与原始异常继续保留。普通旧审计不能覆盖失败，补审计之后的新失败仍显示 `failed`。
 
 ## 待核对来源
 

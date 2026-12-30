@@ -8,6 +8,7 @@ Task、运行摘要和指标事务性登记。list/show/report/export 从任务�
       deepsink import report.json
       deepsink list --dataset SD --seed 42
       deepsink start
+      deepsink start -b
       deepsink stop
       deepsink web
 
@@ -264,6 +265,7 @@ def _register_launch_commands(commands) -> None:
     """一键启停只登记参数，调度依赖在实际执行时再加载。"""
     start_command = commands.add_parser('start', help='同时启动本机看板和调度器')
     start_command.set_defaults(handler=_start)
+    start_command.add_argument('-b', '--background', action='store_true', help='后台启动：已在运行时只提示，不重启现有服务')
     start_command.add_argument('--port', type=int, default=8765)
     start_command.add_argument('--interval', type=int, default=30, help='调度器轮询间隔秒数，至少 5 秒')
     start_command.add_argument('--python', default=sys.executable, help='运行看板和调度器的解释器')
@@ -463,9 +465,10 @@ def _web(args) -> int:
 
 
 def _start(args) -> int:
-    """先停调度器再更换网页，最后拉起独立调度器并打印两处日志位置。"""
-    from .launcher import start
-    start(port=args.port, interval=args.interval, python=args.python, wait=args.wait)
+    """前台重启两者；-b 只补齐缺失的后台进程，已在运行时不重启。"""
+    from .launcher import start, start_background
+    launch = start_background if args.background else start
+    launch(port=args.port, interval=args.interval, python=args.python, wait=args.wait)
     return 0
 
 

@@ -876,17 +876,51 @@ class CustomComparisonTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, '请先选择'):
             custom_comparison(tasks, runs=[])
 
+    def test_custom_matrix_ignores_conditions_only_without_conflicts(self):
+        """忽略 condition 时无冲突的模型合成一行并说明合并了哪些 condition；有冲突的模型仍逐 condition 分行并说明原因。"""
+        from deepsink.comparison import custom_comparison, custom_matrix, custom_matrix_markdown
+        tasks = [self.custom_task(0, 'SD', 42, 'run-sd', 'old', 2.0, '三尺度'), self.custom_task(1, 'GBA', 42, 'run-gba', 'old', 4.0, '去 smoother')]
+        data = custom_comparison(tasks, runs=['run-sd', 'run-gba'], base='run-sd')
+        merged = custom_matrix(data, scope='overall', view='value', ignore_condition=True)
+        self.assertEqual(len(merged['rows']), 1)
+        # 合并成功的行键只剩模型，Condition 列整体收起；悬停用行级列表说明合并了哪些 condition。
+        self.assertNotIn('Condition', merged['rows'][0]['label'])
+        self.assertEqual(merged['rows'][0]['conditions'], ['三尺度', '去 smoother'])
+        self.assertNotIn('Condition', custom_matrix_markdown(dict(merged, view='value')).splitlines()[0])
+        conflict = [self.custom_task(0, 'SD', 42, 'run-a', 'old', 2.0, 'full'), self.custom_task(1, 'SD', 43, 'run-b', 'old', 4.0, 'light')]
+        blocked = custom_matrix(custom_comparison(conflict, runs=['run-a', 'run-b'], base='run-a'), scope='overall', view='value', ignore_condition=True)
+        self.assertEqual(sorted(row['label']['Condition'] for row in blocked['rows']), ['full', 'light'])
+        self.assertIn('SD 数据集存在多个 condition 未忽略', blocked['rows'][0]['note'])
+        self.assertEqual(blocked['rows'][0]['conditions'], [])
+        # 不勾选时仍按 condition 分行，也不给「未忽略」说明，只有勾选且冲突时才提示。
+        plain = custom_matrix(data, scope='overall', view='value')
+        self.assertEqual(len(plain['rows']), 2)
+        self.assertEqual(plain['rows'][0]['conditions'], [])
+        split_plain = custom_matrix(custom_comparison(conflict, runs=['run-a', 'run-b'], base='run-a'), scope='overall', view='value')
+        self.assertTrue(all(not row['note'] for row in split_plain['rows']))
+
+    def test_custom_matrix_marks_by_displayed_value_and_ties(self):
+        """最优/次优按显示值排名：两位小数后相同的两行并列最优，不因原始精度被拆开。"""
+        from deepsink.comparison import custom_comparison, custom_matrix, custom_matrix_markdown
+        tasks = [self.custom_task(0, 'SD', 42, 'run-a', 'old', 1.004, model='A'), self.custom_task(1, 'SD', 43, 'run-b', 'old', 1.0031, model='B'), self.custom_task(2, 'SD', 44, 'run-c', 'old', 3.0, model='C')]
+        data = custom_comparison(tasks, runs=['run-a', 'run-b', 'run-c'], base='run-a')
+        markdown = custom_matrix_markdown(dict(custom_matrix(data, scope='overall', view='value'), view='value'))
+        self.assertEqual(markdown.count('**1.00**'), 2)
+        self.assertIn('<u>3.00</u>', markdown)
+
     def test_custom_api_export_and_download_share_one_payload(self):
         """页面接口、JSON 导出与下载接口使用同一份自选口径；Excel 首张合并表与页面同构，另附逐运行与差值页。"""
         from deepsink.comparison import export_custom
         from deepsink.web.service import custom_data, export_download
         runs = ['run-base', 'run-43', 'run-42b']
         with mock.patch('deepsink.task_store.is_legacy', return_value=False), mock.patch('deepsink.task_store.select_tasks', return_value=custom_sample()), mock.patch('deepsink.plan_store.select_plans', return_value=[]):
-            payload = custom_data('unused.db', {'runs': [','.join(runs)], 'base': ['run-base']})
-            name, media, body = export_download('unused.db', {'mode': ['custom'], 'format': ['json'], 'runs': [','.join(runs)], 'base': ['run-base']})
-            md_name, md_media, md_body = export_download('unused.db', {'mode': ['custom'], 'format': ['markdown'], 'runs': [','.join(runs)], 'base': ['run-base'], 'digits': ['2'], 'custom_view': ['value']})
+            payload = custom_data('unused.db', {'runs': [','.join(runs)], 'base': ['run-base'], 'icond': ['0']})
+            name, media, body = export_download('unused.db', {'mode': ['custom'], 'format': ['json'], 'runs': [','.join(runs)], 'base': ['run-base'], 'icond': ['0']})
+            md_name, md_media, md_body = export_download('unused.db', {'mode': ['custom'], 'format': ['markdown'], 'runs': [','.join(runs)], 'base': ['run-base'], 'digits': ['2'], 'custom_view': ['value'], 'icond': ['0']})
             csv_body = export_custom('unused.db', runs=runs, base='run-base', fmt='csv').decode('utf-8-sig')
             book = export_custom('unused.db', runs=runs, base='run-base', fmt='xlsx')
+            # 缺 icond 时按忽略 condition 处理：同一模型的 condition 列收起。
+            self.assertNotIn('Condition', custom_data('unused.db', {'runs': [','.join(runs)]})['rows'][0]['label'])
             for params, reason in [({'mode': ['custom'], 'format': ['markdown'], 'runs': [','.join(runs)], 'custom_view': ['raw']}, '自选视图'), ({'mode': ['custom'], 'format': ['markdown'], 'runs': [','.join(runs)], 'digits': ['1']}, 'digits')]:
                 with self.subTest(params=params), self.assertRaisesRegex(ValueError, reason):
                     export_download('unused.db', params)
@@ -1093,7 +1127,7 @@ class CustomComparisonTests(unittest.TestCase):
         tasks = [self.custom_task(0, 'SD', 42, 'run-solo', 'old', 2.0)]
         data = custom_comparison(tasks, runs=['run-solo'])
         score = types.SimpleNamespace(evaluateResult=types.SimpleNamespace(mae=1.0, mape=5.0, rmse=2.0))
-        sources = [dict(run_id=None, task_id=None, model='GWNet', dataset='SD', condition='2023AAAI基准模型', seed=None, server_id=None, status='文献', origin='baseline', scope='overall')]
+        sources = [dict(run_id=None, task_id=None, model='GWNet', dataset='SD', condition='2023AAAI基准模型', seed=None, server_id=None, status='文献', origin='baseline', scope='overall', year=2024, venue='AAAI')]
         matrix = custom_matrix(data, scope='overall', view='value', baselines=([score], sources))
         self.assertEqual([row['origin'] for row in matrix['rows']], ['baseline', 'own'])
         self.assertEqual(matrix['rows'][0]['values'], [1.0, 5.0, 2.0])
@@ -1101,6 +1135,12 @@ class CustomComparisonTests(unittest.TestCase):
         self.assertIn('GWNet（文献）', markdown)
         self.assertIn('| **1.00** | **5.00** | **2.00** |', markdown)
         self.assertIn('<u>2.00</u>', markdown)
+        # 不展示 Condition 列时，文献基准模型名补年份与会议；Condition 可见时保持原名。
+        merged = custom_matrix(data, scope='overall', view='value', baselines=([score], sources), ignore_condition=True)
+        self.assertNotIn('Condition', merged['rows'][0]['label'])
+        self.assertEqual(merged['rows'][0]['label']['Model'], 'GWNet（2024 AAAI）')
+        bare = custom_matrix(data, scope='overall', view='value', baselines=([score], [dict(sources[0], year=None, venue=None)]), ignore_condition=True)
+        self.assertEqual(bare['rows'][0]['label']['Model'], 'GWNet')
 
 
 class ComparisonRulesPreviewTests(unittest.TestCase):

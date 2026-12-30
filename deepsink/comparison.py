@@ -310,12 +310,13 @@ class _Score:
         self.evaluateResult = _Metrics(pair)
 
 
-def custom_matrix(data, *, plans=(), scope='overall', view='value', baselines=None, merge_servers=False):
+def custom_matrix(data, *, plans=(), scope='overall', view='value', baselines=None, merge_servers=False, ignore_condition=False):
     """自选运行的多数据集透视：行是模型 × 条件，列按数据集并排 MAE/MAPE/RMSE。
 
     与按计划看共用 `comparison_view`，只把运行集合换成手挑结果；差值视图只保留与基准可配对的候选，
     未配对、缺指标或缺数据集的运行记入 skipped，由页面提示。merge_servers 控制跨执行机合并，
-    每行另给参与聚合的 seed 列表、来源机器与逐格样本标准差，供悬停说明与标准差显示。
+    ignore_condition 为真时同一模型的不同 condition 在无冲突时并入一行（有冲突的模型仍逐 condition 分行并记录原因），
+    每行另给参与聚合的 seed 列表、来源机器、合并的 condition 列表与逐格样本标准差，供悬停说明与标准差显示。
     """
     from .comparison_layout import comparison_view
     baseline_results, baseline_sources = baselines or ([], [])
@@ -342,20 +343,29 @@ def custom_matrix(data, *, plans=(), scope='overall', view='value', baselines=No
     sources.extend(dict(source) for source in baseline_sources)
     if not results:
         return dict(columns=[], rows=[], skipped=skipped)
-    view_frame, labels, refs, meta = comparison_view(results, sources, {}, (), merge_duplicates=True, merge_servers=merge_servers)
+    view_frame, labels, refs, meta = comparison_view(results, sources, {}, (), merge_duplicates=True, merge_servers=merge_servers, ignore_condition=ignore_condition)
     label_rows = json.loads(labels.to_json(orient='records'))
+    # 不展示 Condition 列时，文献基准模型名补「年份 会议」，字段取自基准数据，缺失就只留模型名。
+    show_condition = 'Condition' in labels.columns
     values = json.loads(view_frame.to_json(orient='values', double_precision=15))
     columns = [list(pair) for pair in view_frame.columns]
     rows = []
     for label, line, cells, info in zip(label_rows, values, refs, meta):
+        if not show_condition and info['origin'] == 'baseline':
+            entries = [entry for dataset_entries in cells.values() for entry in dataset_entries]
+            source = next((entry for entry in entries if entry.get('origin') == 'baseline'), entries[0] if entries else {})
+            suffix = ' '.join(str(value) for value in (source.get('year'), source.get('venue')) if value)
+            if suffix:
+                label = dict(label, Model=f"{label['Model']}（{suffix}）")
         # 条件既没写进运行也没在计划里声明时，行尾标出「条件未标注」，提醒回到任务或计划补登记。
         annotated = all(source.get('condition_annotated', True) for entries in cells.values() for source in entries)
         sd = info.get('sd') or {}
-        rows.append(dict(label=label, values=line, sources={dataset: [dict(source) for source in entries] for dataset, entries in cells.items()}, origin=info['origin'], mixed=bool(info['mixed']), n=info.get('n') or {}, seeds=info.get('seeds') or {}, servers=info.get('servers') or [], sd=[(sd.get(dataset) or {}).get(metric) for dataset, metric in columns], note='' if annotated else '条件未标注'))
+        note = '；'.join(value for value in (info.get('note'), '' if annotated else '条件未标注') if value)
+        rows.append(dict(label=label, values=line, sources={dataset: [dict(source) for source in entries] for dataset, entries in cells.items()}, origin=info['origin'], mixed=bool(info['mixed']), n=info.get('n') or {}, seeds=info.get('seeds') or {}, servers=info.get('servers') or [], conditions=info.get('conditions') or [], sd=[(sd.get(dataset) or {}).get(metric) for dataset, metric in columns], note=note))
     return dict(columns=columns, rows=rows, skipped=skipped)
 
 
-def load_custom_view(db, *, runs=(), base=None, scope='overall', view='value', baselines=None, seeds=(), models=(), datasets=(), servers=(), merge_servers=False):
+def load_custom_view(db, *, runs=(), base=None, scope='overall', view='value', baselines=None, seeds=(), models=(), datasets=(), servers=(), merge_servers=False, ignore_condition=False):
     """一次读取自选运行并生成与按计划看同构的透视；页面、下载与 JSON 导出共用这一份快照。"""
     from .plan_store import select_plans
     from .task_store import is_legacy, select_tasks
@@ -375,7 +385,7 @@ def load_custom_view(db, *, runs=(), base=None, scope='overall', view='value', b
         baseline_rows = baseline_records.results if effective == 'overall' else []
         if effective != 'overall':
             baseline_sources = []
-    matrix = custom_matrix(data, plans=select_plans(db), scope=effective, view=view, baselines=(baseline_rows, baseline_sources), merge_servers=merge_servers)
+    matrix = custom_matrix(data, plans=select_plans(db), scope=effective, view=view, baselines=(baseline_rows, baseline_sources), merge_servers=merge_servers, ignore_condition=ignore_condition)
     return dict(mode='custom', scope=effective, view=view, base=data['base'], scopes=data['scopes'], metrics=list(CUSTOM_METRICS), mape_unit='percent', missing=data['missing'], runs=data['runs'], note=data['note'], baseline=meta, columns=matrix['columns'], rows=matrix['rows'], skipped=matrix['skipped'])
 
 
@@ -433,7 +443,7 @@ def _custom_matrix_sheet(workbook, data, *, digits=2, show_std=False):
         sheet.cell(2, offset + index, _custom_metric_label(metric, data['view']))
     for cell in list(sheet[1]) + list(sheet[2]):
         cell.font = Font(bold=True)
-    marks = _custom_matrix_marks(data, rankable=lambda metric: metric != 'n')
+    marks = _custom_matrix_marks(data, rankable=lambda metric: metric != 'n', digits=digits)
     notes = any(row.get('note') for row in data['rows'])
     for row_index, row in enumerate(data['rows'], start=3):
         for position, name in enumerate(labels, start=1):
@@ -496,6 +506,12 @@ def _custom_number(value, digits, *, delta=False):
     return ('+' if delta and value > 0 else '') + text
 
 
+def _short_run(run_id):
+    """运行编号短号：去掉 run- 前缀后取前 8 位；完整编号保留在 JSON 快照与任务详情里。"""
+    text = str(run_id or '')
+    return text[4:] if text.startswith('run-') else text
+
+
 def custom_run_markdown(data, *, view='delta', digits=2, show_pairing=True):
     """把「按运行」逐条视图写成 GFM 表格：列顺序同页面，基准行只作参照，同列最优加粗、次优下划线。"""
     if not show_pairing:
@@ -510,10 +526,10 @@ def custom_run_markdown(data, *, view='delta', digits=2, show_pairing=True):
     # 机器、seed 与开始时间是证据视图的固定列，关闭基准开关只省掉角色与配对两列。
     fixed = [name for name in CUSTOM_MARKDOWN_COLUMNS if show_pairing or name not in ('角色', '配对')]
     header = list(fixed) + [_markdown_text(f'{_custom_scope_label(scope)} {_custom_metric_label(metric, view)}') for scope, metric in columns]
-    # 与页面 customRanks 同源：基准行只作参照，最优加粗、次优下划线，并列同样标。
+    # 与页面 customRanks 同源：基准行只作参照，按显示值排名，显示同值并列同标，最优加粗、次优下划线。
     marks = []
     for scope, metric in columns:
-        ladder = sorted({value for row in data['runs'] if not row['baseline'] for value in [_custom_cell_value(row, scope, metric, view)] if type(value) in (int, float) and math.isfinite(value)})
+        ladder = sorted({_display_value(value, digits) for row in data['runs'] if not row['baseline'] for value in [_custom_cell_value(row, scope, metric, view)] if type(value) in (int, float) and math.isfinite(value)})
         cell_marks = {}
         for row in data['runs']:
             if row['baseline']:
@@ -521,9 +537,10 @@ def custom_run_markdown(data, *, view='delta', digits=2, show_pairing=True):
             value = _custom_cell_value(row, scope, metric, view)
             if type(value) not in (int, float) or not math.isfinite(value):
                 continue
-            if ladder and value == ladder[0]:
+            shown = _display_value(value, digits)
+            if ladder and shown == ladder[0]:
                 cell_marks[row['run_id']] = 'best'
-            elif len(ladder) > 1 and value == ladder[1]:
+            elif len(ladder) > 1 and shown == ladder[1]:
                 cell_marks[row['run_id']] = 'second'
         marks.append(cell_marks)
     rows = ['| ' + ' | '.join(header) + ' |', '| ' + ' | '.join('---' for _ in header) + ' |']
@@ -537,7 +554,7 @@ def custom_run_markdown(data, *, view='delta', digits=2, show_pairing=True):
             seed += '（同 seed 多条）'
         window = f"输入 {row['input_len'] if row['input_len'] is not None else '—'} / 输出 {row['output_len'] if row['output_len'] is not None else '—'}"
         cells_all = {
-            '运行': _markdown_text(row['run_id']),
+            '运行': _markdown_text(_short_run(row['run_id'])),
             '角色': '基准' if row['baseline'] else ('候选' if row['paired'] else '未配对'),
             'Seed': _markdown_text(seed),
             '配对': _markdown_text(pair),
@@ -562,21 +579,27 @@ def custom_run_markdown(data, *, view='delta', digits=2, show_pairing=True):
     return '\n'.join(rows) + '\n'
 
 
-def _custom_matrix_marks(data, *, rankable=lambda metric: True):
-    """同列最优/次优：混机行不参与也不被标注，并列同样标；n 列按调用方要求跳过。"""
+def _display_value(value, digits):
+    """按页面显示口径取整：两位小数模式固定两位，否则按千分位的最多四位；排名与显示保持一致。"""
+    return float(f'{value:.2f}') if digits == 2 else float(f'{value:.4f}')
+
+
+def _custom_matrix_marks(data, *, rankable=lambda metric: True, digits=2):
+    """同列最优/次优：按显示值排名，显示同值并列同标；混机行不参与也不被标注，n 列按调用方要求跳过。"""
     marks = []
     for position, (_, metric) in enumerate(data['columns']):
         cell_marks = {}
         if rankable(metric):
-            values = [row['values'][position] for row in data['rows'] if not row.get('mixed') and isinstance(row['values'][position], (int, float)) and math.isfinite(row['values'][position])]
+            values = [_display_value(row['values'][position], digits) for row in data['rows'] if not row.get('mixed') and isinstance(row['values'][position], (int, float)) and math.isfinite(row['values'][position])]
             ladder = sorted(set(values))
             for index, row in enumerate(data['rows']):
                 value = row['values'][position]
                 if row.get('mixed') or not isinstance(value, (int, float)) or not math.isfinite(value):
                     continue
-                if ladder and value == ladder[0]:
+                shown = _display_value(value, digits)
+                if ladder and shown == ladder[0]:
                     cell_marks[index] = 'best'
-                elif len(ladder) > 1 and value == ladder[1]:
+                elif len(ladder) > 1 and shown == ladder[1]:
                     cell_marks[index] = 'second'
         marks.append(cell_marks)
     return marks
@@ -610,7 +633,7 @@ def custom_matrix_markdown(data, *, digits=2, show_std=False):
     header = [_markdown_text(name) for name in labels] + [_markdown_text(f'{dataset} {_custom_metric_label(metric, data["view"])}') for dataset, metric in columns]
     if notes:
         header.append('备注')
-    marks = _custom_matrix_marks(data, rankable=lambda metric: metric != 'n')
+    marks = _custom_matrix_marks(data, rankable=lambda metric: metric != 'n', digits=digits)
     lines = ['| ' + ' | '.join(header) + ' |', '| ' + ' | '.join('---' for _ in header) + ' |']
     for index, row in enumerate(data['rows']):
         cells = []
@@ -687,7 +710,7 @@ def custom_matrix_latex(data, *, digits=2, show_std=False):
     labels = list(data['rows'][0]['label'])
     datasets = list(dict.fromkeys(dataset for dataset, _ in columns))
     groups = ' & '.join(r'\multicolumn{' + str(sum(1 for name, _ in columns if name == dataset)) + '}{c}{' + _latex_text(dataset) + '}' for dataset in datasets)
-    marks = _custom_matrix_marks(data, rankable=lambda metric: metric != 'n')
+    marks = _custom_matrix_marks(data, rankable=lambda metric: metric != 'n', digits=digits)
     lines = [r'\begin{tabular}{' + 'l' * len(labels) + 'r' * len(columns) + '}', r'\hline', (' & ' * len(labels)) + groups + r' \\', ' & '.join([''] * len(labels) + [_latex_text(_custom_metric_label(metric, data['view'])) for _, metric in columns]) + r' \\', r'\hline']
     for index, row in enumerate(data['rows']):
         cells = [_latex_text('—' if row['label'].get(name) is None else row['label'].get(name)) for name in labels]
@@ -705,16 +728,16 @@ def custom_matrix_latex(data, *, digits=2, show_std=False):
     return '\n'.join(lines)
 
 
-def export_custom(db, *, runs=(), base=None, fmt='xlsx', view='value', digits=2, baseline=True, scope='overall', baselines=None, layout='matrix', seeds=(), models=(), datasets=(), servers=(), merge_servers=False, show_std=False):
+def export_custom(db, *, runs=(), base=None, fmt='xlsx', view='value', digits=2, baseline=True, scope='overall', baselines=None, layout='matrix', seeds=(), models=(), datasets=(), servers=(), merge_servers=False, ignore_condition=False, show_std=False):
     """导出自选运行：合并页/合并表与页面同源，另附逐运行证据与差值；按运行视图可单独导出 Markdown。
 
-    服务器口径与标准差开关随页面一起传进来，Excel 合并页与四种文本格式保持同源。
+    服务器口径、忽略 condition 与标准差开关随页面一起传进来，Excel 合并页与四种文本格式保持同源。
     """
     if fmt not in ('xlsx', 'csv', 'json', 'markdown', 'latex'):
         raise ValueError('自选运行导出仅支持 xlsx、csv、json、markdown 或 latex')
     if digits not in (0, 2):
         raise ValueError('digits 仅支持 0 或 2')
-    data = load_custom_view(db, runs=runs, base=base, scope=scope, view=view if baseline else 'value', baselines=baselines, seeds=seeds, models=models, datasets=datasets, servers=servers, merge_servers=merge_servers)
+    data = load_custom_view(db, runs=runs, base=base, scope=scope, view=view if baseline else 'value', baselines=baselines, seeds=seeds, models=models, datasets=datasets, servers=servers, merge_servers=merge_servers, ignore_condition=ignore_condition)
     if fmt == 'markdown' and layout == 'runs':
         return custom_run_markdown(data, view=view, digits=digits, show_pairing=baseline).encode('utf-8')
     if fmt == 'json':

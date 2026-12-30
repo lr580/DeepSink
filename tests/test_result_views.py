@@ -50,7 +50,7 @@ class ResultViewTests(unittest.TestCase):
 
     def test_page_query_extras_are_saved_and_replayed(self):
         """自选运行页保存时带上的搜索词、差值对比开关、服务器口径与实验模型/数据集筛选原样入库，缺这些键的旧口径仍可保存。"""
-        query = dict(CUSTOM_QUERY, rt='V3 SD', baseline='1', cemodels='V3', cdsets='SD,GBA', smerge='0', std='1', server='old')
+        query = dict(CUSTOM_QUERY, rt='V3 SD', baseline='1', cemodels='V3', cdsets='SD,GBA', smerge='0', icond='1', std='1', server='old')
         self.create('custom-filters', query=query)
         stored = next(item for item in select_result_views(self.db) if item['view_id'] == 'custom-filters')
         self.assertEqual(stored['query'], query)
@@ -71,6 +71,7 @@ class ResultViewTests(unittest.TestCase):
             ({'query': {'baseline': '2'}}, 'query.baseline 仅支持 0 或 1'),
             ({'query': {'std': '2'}}, 'query.std 仅支持 0 或 1'),
             ({'query': {'smerge': 'yes'}}, 'query.smerge 仅支持 0 或 1'),
+            ({'query': {'icond': 'all'}}, 'query.icond 仅支持 0 或 1'),
             ({'query': {'mode': 'custom'}}, '自选运行视图需要选择运行'),
             ({'query': {'mode': 'custom', 'runs': 'run-missing'}}, '视图引用的运行已不在任务库'),
             ({'query': {'mode': 'custom', 'runs': 'run-a', 'base': 'run-b'}}, '视图指定的基准不在所选运行中'),

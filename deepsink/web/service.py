@@ -340,18 +340,23 @@ def dataset_scope(params):
 
 
 def custom_data(db, params):
-    """读取自选运行，返回与按计划看同构的多数据集矩阵、逐运行明细与相对基准的差值；smerge=1 时跨执行机合并。"""
+    """读取自选运行，返回与按计划看同构的多数据集矩阵、逐运行明细与相对基准的差值；smerge=1 时跨执行机合并，icond=1 时无冲突地忽略 condition。"""
     runs = [part for value in params.get('runs', []) for part in value.split(',') if part]
     view = (params.get('custom_view') or ['value'])[0]
     if view not in ('delta', 'value'):
         raise ValueError('自选视图仅支持 delta 或 value')
     scope = (params.get('scope') or ['overall'])[0]
-    return load_custom_view(db, runs=runs, base=(params.get('base') or [''])[0], scope=scope, view=view, baselines=custom_baselines(params), seeds=seed_scope(params), models=model_scope(params), datasets=dataset_scope(params), servers=params.get('server', []), merge_servers=merge_servers(params))
+    return load_custom_view(db, runs=runs, base=(params.get('base') or [''])[0], scope=scope, view=view, baselines=custom_baselines(params), seeds=seed_scope(params), models=model_scope(params), datasets=dataset_scope(params), servers=params.get('server', []), merge_servers=merge_servers(params), ignore_condition=ignore_condition(params))
 
 
 def merge_servers(params):
     """读取自选运行的服务器口径：smerge=1 表示跨执行机合并成一行，缺省按执行机分行。"""
     return (params.get('smerge') or ['0'])[0] in ('1', 'true', 'True')
+
+
+def ignore_condition(params):
+    """读取自选运行的 condition 口径：缺省按忽略处理，icond=0 才关闭。"""
+    return (params.get('icond') or ['1'])[0] not in ('0', 'false', 'False')
 
 
 def show_std(params):
@@ -475,7 +480,7 @@ def export_download(db, params):
             raise ValueError('自选视图仅支持 delta 或 value')
         layout = 'runs' if (params.get('cview') or ['matrix'])[0] == 'runs' else 'matrix'
         scope = (params.get('scope') or ['overall'])[0]
-        payload = export_custom(db, runs=runs, base=(params.get('base') or [''])[0], fmt=kind, view=view, digits=int(digits), baseline=baseline_switch(params), scope=scope, baselines=custom_baselines(params), layout=layout, seeds=seed_scope(params), models=model_scope(params), datasets=dataset_scope(params), servers=params.get('server', []), merge_servers=merge_servers(params), show_std=show_std(params))
+        payload = export_custom(db, runs=runs, base=(params.get('base') or [''])[0], fmt=kind, view=view, digits=int(digits), baseline=baseline_switch(params), scope=scope, baselines=custom_baselines(params), layout=layout, seeds=seed_scope(params), models=model_scope(params), datasets=dataset_scope(params), servers=params.get('server', []), merge_servers=merge_servers(params), ignore_condition=ignore_condition(params), show_std=show_std(params))
         suffix = 'md' if kind == 'markdown' else 'tex' if kind == 'latex' else kind
         effective = view if baseline_switch(params) else 'value'
         return (tagged(f'custom-{len(runs)}-runs-{scope}-{layout}-{effective}.{suffix}'), EXPORT_TYPES[suffix], payload)

@@ -88,14 +88,14 @@ def single_sheet_rules(groups):
     return factors, next(iter(declared)) if len(declared) == 1 else ()
 
 
-def comparison_view(results, rows, factors, seeds, *, single_sheet=False, merge_duplicates=False, merge_servers=False):
+def comparison_view(results, rows, factors, seeds, *, single_sheet=False, merge_duplicates=False, merge_servers=False, ignore_condition=False):
     """每个数据集占一组指标列；重复数据先按种子再按运行拆开。
 
     merge_duplicates 供自选运行复用同一套透视：一个（模型 × 条件）一行，各项指标按 seed 聚成均值。
     merge_servers 为真时跨执行机并入同一行并记录来源机器（混机行由调用方排除在最优/次优之外），
-    为假时按执行机分行，便于直接对照同机结果。
+    为假时按执行机分行，便于直接对照同机结果；ignore_condition 为真时同一模型的不同 condition 在无冲突时并入一行。
     返回行标签、数值矩阵、逐格来源和行元数据；行元数据记录来源类型、是否混机、每格样本数、
-    参与聚合的 seed 列表与样本标准差。
+    参与聚合的 seed 列表、样本标准差与合并的 condition 列表。
     """
     import pandas as pd
     schemes = defaultdict(lambda: defaultdict(list))
@@ -108,7 +108,7 @@ def comparison_view(results, rows, factors, seeds, *, single_sheet=False, merge_
         private_run = row['run_id'] if not row.get('condition') or None in values else None
         scheme = (row['model'], row.get('condition'), *values, private_run)
         schemes[scheme][row['dataset']].append((row, result.evaluateResult))
-    return _merged_view(schemes, rows, factors, seeds, merge_servers) if merge_duplicates else _expanded_view(schemes, rows, factors, seeds, single_sheet)
+    return _merged_view(schemes, rows, factors, seeds, merge_servers, ignore_condition) if merge_duplicates else _expanded_view(schemes, rows, factors, seeds, single_sheet)
 
 
 def _metrics_mean(entries):
@@ -117,54 +117,81 @@ def _metrics_mean(entries):
     return ({metric: mean([getattr(score, metric.lower()) for score in scored]) for metric in ('MAE', 'MAPE', 'RMSE')} if scored else None), len(scored)
 
 
-def _merged_view(schemes, rows, factors, seeds, merge_servers=False):
+def _merged_view(schemes, rows, factors, seeds, merge_servers=False, ignore_condition=False):
     """自选运行的论文口径合并：一个（模型 × 条件）一行，各项指标按 seed 聚成均值。
 
     merge_servers 为真时跨执行机并入同一行，来源机器只进行元数据（页面在单元格悬停里说明）；为假时按执行机分行，便于对照同机结果。
+    ignore_condition 为真时同一模型的不同 condition 尽量并入一行，但只要该模型在任一数据集上出现多个不同 condition，
+    就仍按 condition 分行并把冲突数据集写进行元数据，由页面悬停说明未忽略的原因。
     同一执行机同一 seed 的重复运行先取均值再参与聚合，避免重复运行被重复加权；文献基准行按来源单独成行。
-    返回行标签、数值矩阵、逐格来源和行元数据，行元数据记录来源类型、是否混机、每格样本数、
-    参与聚合的 seed 列表、来源机器与样本标准差；样本数只随元数据返回，不单独占一列。
+    返回行标签、数值矩阵、逐格来源和行元数据，行元数据记录来源类型、是否混机、每格样本数、参与聚合的 seed 列表、
+    来源机器、样本标准差、该行合并的 condition 列表与未忽略原因；样本数只随元数据返回，不单独占一列。
     """
     import pandas as pd
     metrics = ('MAE', 'MAPE', 'RMSE')
     labels, records, sources, meta = [], [], [], []
+    # 先按模型核对 condition：任一数据集出现多个 condition 的模型不忽略，保留逐 condition 行。
+    by_model = defaultdict(lambda: defaultdict(set))
     for scheme, datasets in schemes.items():
-        # 行的身份只按执行机区分（合并模式不分机），seed 与重复运行都并进同一行的均值。
-        lines = defaultdict(lambda: defaultdict(list))
+        for dataset, entries in datasets.items():
+            for row, _ in entries:
+                if row.get('origin') != 'baseline' and row.get('condition'):
+                    by_model[scheme[0]][dataset].add(row['condition'])
+    conflicts = {model: sorted(name for name, names in datasets.items() if len(names) > 1) for model, datasets in by_model.items()}
+    conflicts = {model: names for model, names in conflicts.items() if names}
+    # 未忽略原因只在勾选忽略 condition 且确实有冲突时给出，普通口径不提示。
+    notes = {model: f"因 {'、'.join(names)} 数据集存在多个 condition 未忽略" for model, names in conflicts.items()} if ignore_condition else {}
+    lines = defaultdict(lambda: defaultdict(list))
+    line_conditions = defaultdict(set)
+    for scheme, datasets in schemes.items():
+        model, condition = scheme[0], scheme[1]
+        factor_values = scheme[2:-1]
+        ignore = ignore_condition and model not in conflicts
+        # 行的身份只按模型（忽略 condition 时）、condition 与执行机区分，seed 与重复运行都并进同一行的均值。
         for dataset, entries in datasets.items():
             for row, score in entries:
-                key = ('baseline', row.get('run_id'), None) if row.get('origin') == 'baseline' else ('own', None, None if merge_servers else row.get('server_id'))
+                if row.get('origin') == 'baseline':
+                    key = ('baseline', model, factor_values, None, None, row.get('run_id'))
+                elif ignore:
+                    key = ('own', model, factor_values, None, None if merge_servers else row.get('server_id'), scheme[-1])
+                    line_conditions[key].add(row.get('condition') or '原始模型')
+                else:
+                    key = ('own', model, factor_values, condition, None if merge_servers else row.get('server_id'), scheme[-1])
                 lines[key][dataset].append((row, score))
-        for (kind, _, server), cells in lines.items():
-            label = dict(zip(('Model', 'Condition', *factors), scheme[:-1]))
-            record, counts, cell_seeds, cell_sd = {}, {}, {}, {}
-            line_servers = set()
-            for dataset, entries in cells.items():
-                # 同一执行机同一 seed 的多条先取均值，再与其它 seed 的均值一起算合并值。
-                groups = defaultdict(list)
-                for row, score in entries:
-                    groups[row.get('server_id'), row.get('seed')].append((row, score))
-                    if row.get('origin') != 'baseline' and row.get('server_id'):
-                        line_servers.add(row['server_id'])
-                means = [value for value in (_metrics_mean(scores)[0] for scores in groups.values()) if value]
-                for metric in metrics:
-                    record[dataset, metric] = mean([value[metric] for value in means]) if means else None
-                counts[dataset] = len(groups)
-                cell_seeds[dataset] = sorted({row.get('seed') for row, _ in entries if row.get('origin') != 'baseline' and row.get('seed') is not None})
-                cell_sd[dataset] = {metric: stdev([value[metric] for value in means]) for metric in metrics} if len(means) > 1 else None
-            merged_servers = sorted(line_servers)
-            label['Server'] = server
-            label['run_id'] = None
-            labels.append(label)
-            records.append(record)
-            sources.append({dataset: [row for row, _ in entries] for dataset, entries in cells.items()})
-            meta.append(dict(origin='baseline' if kind == 'baseline' else 'own', mixed=kind == 'own' and len(merged_servers) > 1, n=counts, seeds=cell_seeds, sd=cell_sd, servers=merged_servers))
+    for key, cells in lines.items():
+        kind, model, factor_values, condition, server, _private = key
+        label = dict(zip(('Model', 'Condition', *factors), (model, condition, *factor_values)))
+        label['Server'] = server
+        record, counts, cell_seeds, cell_sd = {}, {}, {}, {}
+        line_servers = set()
+        for dataset, entries in cells.items():
+            # 同一执行机同一 seed 的多条先取均值，再与其它 seed 的均值一起算合并值。
+            groups = defaultdict(list)
+            for row, score in entries:
+                groups[row.get('server_id'), row.get('seed')].append((row, score))
+                if row.get('origin') != 'baseline' and row.get('server_id'):
+                    line_servers.add(row['server_id'])
+            means = [value for value in (_metrics_mean(scores)[0] for scores in groups.values()) if value]
+            for metric in metrics:
+                record[dataset, metric] = mean([value[metric] for value in means]) if means else None
+            counts[dataset] = len(groups)
+            cell_seeds[dataset] = sorted({row.get('seed') for row, _ in entries if row.get('origin') != 'baseline' and row.get('seed') is not None})
+            cell_sd[dataset] = {metric: stdev([value[metric] for value in means]) for metric in metrics} if len(means) > 1 else None
+        merged_servers = sorted(line_servers)
+        label['run_id'] = None
+        labels.append(label)
+        records.append(record)
+        sources.append({dataset: [row for row, _ in entries] for dataset, entries in cells.items()})
+        meta.append(dict(origin='baseline' if kind == 'baseline' else 'own', mixed=kind == 'own' and len(merged_servers) > 1, n=counts, seeds=cell_seeds, sd=cell_sd, servers=merged_servers, conditions=sorted(line_conditions[key]), note=notes.get(model)))
     row_labels = pd.DataFrame(labels, dtype=object)
     # 合并口径是整个服务器列收起（来源机器改由单元格悬停说明）；分行口径只有跨机时才需要服务器列区分行。
     own_servers = {name for item in meta for name in item['servers']}
     show_server = False if merge_servers else len(own_servers) > 1
     if not show_server:
         row_labels.drop(columns='Server', inplace=True)
+    # 忽略 condition 且所有行都合并成功时，Condition 列整体收起，行键只剩模型。
+    if ignore_condition and row_labels['Condition'].isna().all():
+        row_labels.drop(columns='Condition', inplace=True)
     if row_labels['run_id'].isna().all():
         row_labels.drop(columns='run_id', inplace=True)
     row_labels.sort_values(list(row_labels.columns), kind='stable', na_position='last', inplace=True)

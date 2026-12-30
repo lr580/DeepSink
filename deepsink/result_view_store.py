@@ -23,7 +23,7 @@ SCHEMA = (
 VIEW_FIELDS = tuple(item.name for item in dataclass_fields(ResultView) if item.name != 'view_id')
 """ 创建或更新时可写的字段，与 ResultView 的数据类字段保持一致。 """
 
-QUERY_KEYS = frozenset({'mode', 'scope', 'plan', 'plans', 'runs', 'base', 'rt', 'baseline', 'horizon', 'dataset', 'server', 'model', 'status', 'from', 'to', 'bset', 'bmodels', 'emodels', 'cemodels', 'dsets', 'cdsets', 'seeds', 'cseeds', 'smerge', 'std', 'digits', 'full', 'sort', 'dir', 'custom_view', 'cscope', 'cview', 'view_id'})
+QUERY_KEYS = frozenset({'mode', 'scope', 'plan', 'plans', 'runs', 'base', 'rt', 'baseline', 'horizon', 'dataset', 'server', 'model', 'status', 'from', 'to', 'bset', 'bmodels', 'emodels', 'cemodels', 'dsets', 'cdsets', 'seeds', 'cseeds', 'smerge', 'std', 'icond', 'digits', 'full', 'sort', 'dir', 'custom_view', 'cscope', 'cview', 'view_id'})
 """ 结果页地址栏参数白名单；保存的 query 必须能原样交给页面回放。 """
 
 PRESENTATION_KEYS = frozenset({'chart_metric', 'chart_kind'})
@@ -145,6 +145,8 @@ def _validate(fields):
             raise ValueError('query.std 仅支持 0 或 1')
         if 'smerge' in fields['query'] and str(fields['query']['smerge']) not in ('0', '1'):
             raise ValueError('query.smerge 仅支持 0 或 1')
+        if 'icond' in fields['query'] and str(fields['query']['icond']) not in ('0', '1'):
+            raise ValueError('query.icond 仅支持 0 或 1')
     if 'presentation' in fields:
         _mapping(fields['presentation'], 'presentation', PRESENTATION_KEYS)
     if 'provenance' in fields:

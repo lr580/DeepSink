@@ -1,6 +1,6 @@
 <script setup>
 import {computed,reactive,ref} from 'vue'
-import {ArrowUpRight,CopyPlus,FileImage,MoreHorizontal,Pencil,Play,Save,Trash2} from 'lucide-vue-next'
+import {ArrowLeft,ArrowLeftToLine,ArrowRight,ArrowRightToLine,ArrowUpRight,CopyPlus,FileImage,MoreHorizontal,Pencil,Play,Save,Trash2} from 'lucide-vue-next'
 import {api,dateTime} from './shared'
 import Modal from './Modal.vue'
 import {tip} from './tip'
@@ -20,6 +20,9 @@ const canOpen=view=>{const query=view.query||{};if(query.mode==='custom')return 
 function reset(){editing.value=null;copying.value=null;mode.value='list';error.value=''}
 function fill(view,copy=false){const provenance=view?.provenance||{};Object.assign(form,{view_id:copy?(view.view_id+'-copy'):(view?.view_id||''),title:copy?(view.title+'（副本）'):(view?.title||''),draft_ref:copy?'':(view?.draft_ref||''),source_kind:view?.source_kind||'board',note:view?.note||'',script:provenance.script||'',evidence:provenance.evidence||'',preview:provenance.preview||''});editing.value=copy?null:view;copying.value=copy?view:null;mode.value='edit';error.value=''}
 function startDelete(view){editing.value=view;mode.value='delete';error.value=''}
+// 排序按钮按全库顺序判断边界：搜索只筛卡片，不改变后端实际移动的位置。
+const pos=view=>props.views.findIndex(v=>v.view_id===view.view_id)
+async function move(view,action){busy.value=true;error.value='';try{await api('result-views/move',{view_id:view.view_id,move:action,updated_at:view.updated_at});emit('saved')}catch(e){error.value=e.message}finally{busy.value=false}}
 async function submit(remove=false){
   busy.value=true;error.value=''
   try{
@@ -56,7 +59,7 @@ async function submit(remove=false){
         <p v-if="view.missing_runs?.length" class="view-alert error">{{view.missing_runs.length}} 条引用运行已不在任务库</p>
         <p v-if="view.changed_runs?.length" class="view-alert warn">{{view.changed_runs.length}} 条运行数据已变化，请核对</p>
         <details class="view-details" v-if="pathItems(view).length"><summary><MoreHorizontal/>出处与复现文件</summary><div class="view-links"><a v-for="item in pathItems(view)" :key="item.path" :href="'/files/'+item.path" target="_blank" rel="noopener" :title="item.path">{{item.label}}<span>{{item.path}}</span><ArrowUpRight/></a></div></details>
-        <footer class="view-card-actions"><button v-if="canOpen(view)" class="primary" @click="emit('open',view)"><Play/>打开结果</button><button v-if="!canOpen(view)&&view.provenance?.preview&&IMAGE.test(view.provenance.preview)" class="primary" @click="preview={label:'预览图',path:view.provenance.preview}"><FileImage/>预览图表</button><span class="view-action-spacer"></span><button class="icon" :aria-label="'编辑 '+view.title" v-tip="'编辑图表标题、定位与复现出处'" @click="fill(view)"><Pencil/></button><button class="icon" :aria-label="'复制 '+view.title" v-tip="'复制并另存为一条新视图'" @click="fill(view,true)"><CopyPlus/></button><button class="icon danger-icon" :aria-label="'删除 '+view.title" v-tip="'删除这条视图定义，不会删除运行或论文图件'" @click="startDelete(view)"><Trash2/></button></footer>
+        <footer class="view-card-actions"><button v-if="canOpen(view)" class="primary" @click="emit('open',view)"><Play/>打开结果</button><button v-if="!canOpen(view)&&view.provenance?.preview&&IMAGE.test(view.provenance.preview)" class="primary" @click="preview={label:'预览图',path:view.provenance.preview}"><FileImage/>预览图表</button><span class="view-action-spacer"></span><button class="icon order-btn" :aria-label="'移到最前 '+view.title" v-tip="'移到最前'" :disabled="busy||pos(view)<=0" @click="move(view,'first')"><ArrowLeftToLine/></button><button class="icon order-btn" :aria-label="'往前移一位 '+view.title" v-tip="'往前移一位'" :disabled="busy||pos(view)<=0" @click="move(view,'up')"><ArrowLeft/></button><button class="icon order-btn" :aria-label="'往后移一位 '+view.title" v-tip="'往后移一位'" :disabled="busy||pos(view)>=props.views.length-1" @click="move(view,'down')"><ArrowRight/></button><button class="icon order-btn" :aria-label="'移到最后 '+view.title" v-tip="'移到最后'" :disabled="busy||pos(view)>=props.views.length-1" @click="move(view,'last')"><ArrowRightToLine/></button><button class="icon" :aria-label="'编辑 '+view.title" v-tip="'编辑图表标题、定位与复现出处'" @click="fill(view)"><Pencil/></button><button class="icon" :aria-label="'复制 '+view.title" v-tip="'复制并另存为一条新视图'" @click="fill(view,true)"><CopyPlus/></button><button class="icon danger-icon" :aria-label="'删除 '+view.title" v-tip="'删除这条视图定义，不会删除运行或论文图件'" @click="startDelete(view)"><Trash2/></button></footer>
       </div>
     </article>
   </div>
@@ -105,11 +108,12 @@ async function submit(remove=false){
 .view-links>a:hover{background:#f2f7f3}
 .view-links>a>span{min-width:0;overflow:hidden;color:#77847c;text-overflow:ellipsis;white-space:nowrap}
 .view-links>a>svg{width:16px;height:16px;flex:none;margin-left:auto}
-.view-card-actions{display:flex;align-items:center;gap:5px;margin-top:11px;padding-top:11px;border-top:1px solid #eef1ee}
+.view-card-actions{display:flex;flex-wrap:wrap;align-items:center;gap:5px;margin-top:11px;padding-top:11px;border-top:1px solid #eef1ee}
 .view-card-actions>button{min-height:38px;padding:7px 11px;border-radius:6px;font-size:15px}
 .view-card-actions>button.primary{gap:7px}
 .view-card-actions>button>svg{width:16px;height:16px}
 .view-card-actions>button.icon{width:36px;height:38px;padding:7px;color:#708078}
+.view-card-actions>button.icon.order-btn{width:30px;padding:5px;color:#7b8b83}
 .view-card-actions>button.danger-icon:hover{border-color:#edceca;background:#fdf2f0;color:#a45146}
 .view-action-spacer{flex:1}
 .views-empty{display:grid;justify-items:center;gap:10px;padding:55px 20px;background:#fff;border:1px dashed #dbe5de;border-radius:11px;text-align:center}

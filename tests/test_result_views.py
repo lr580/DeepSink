@@ -1,14 +1,20 @@
 """核对成果视图的建表、字段校验、取数引用、版本控制与看板数据附带。"""
 
+import http.client
 import json
 import sqlite3
 import tempfile
+import threading
 import unittest
 from contextlib import closing
+from functools import partial
+from http.server import ThreadingHTTPServer
 from pathlib import Path
+from unittest.mock import patch
 
 from deepsink.models import ResultView
-from deepsink.result_view_store import SCHEMA, create_result_view, edit_result_view, save_result_view, select_result_views
+from deepsink.web.__main__ import Handler
+from deepsink.result_view_store import SCHEMA, create_result_view, edit_result_view, move_result_view, save_result_view, select_result_views
 from deepsink.task_store import connect, insert_row
 from deepsink.web.service import board_data, export_download
 
@@ -119,6 +125,88 @@ class ResultViewTests(unittest.TestCase):
             save_result_view(self.db, 'rename', {'view_id': 'fig3-sd', 'updated_at': updated['updated_at']})
         save_result_view(self.db, 'delete', {'view_id': 'fig3-sd', 'updated_at': updated['updated_at']})
         self.assertEqual(select_result_views(self.db), [])
+
+    def test_view_order_moves_and_create_appends(self):
+        """四种排序动作按全库顺序生效，边界动作不改变顺序，新建视图追加在末尾。"""
+        for view_id, ref in (('a', '5.3 节图 1'), ('b', '5.3 节图 2'), ('c', '5.3 节图 3')):
+            self.create(view_id, draft_ref=ref)
+        ids = lambda: [view['view_id'] for view in select_result_views(self.db)]
+        def move(view_id, action, updated_at=None):
+            stamps = {view['view_id']: view['updated_at'] for view in select_result_views(self.db)}
+            save_result_view(self.db, 'move', {'view_id': view_id, 'move': action, 'updated_at': updated_at or stamps.get(view_id)})
+        self.assertEqual(ids(), ['a', 'b', 'c'])
+        move('c', 'up')
+        self.assertEqual(ids(), ['a', 'c', 'b'])
+        move('a', 'down')
+        self.assertEqual(ids(), ['c', 'a', 'b'])
+        move('b', 'first')
+        self.assertEqual(ids(), ['b', 'c', 'a'])
+        move('b', 'last')
+        self.assertEqual(ids(), ['c', 'a', 'b'])
+        move('c', 'up')
+        move('b', 'down')
+        self.assertEqual(ids(), ['c', 'a', 'b'])
+        self.assertEqual([view['view_order'] for view in select_result_views(self.db)], [1, 2, 3])
+        with self.assertRaisesRegex(ValueError, '未知排序动作'):
+            move('a', 'sideways')
+        with self.assertRaisesRegex(ValueError, '视图已变更或删除'):
+            move('a', 'first', 'stale')
+        with self.assertRaisesRegex(ValueError, '成果视图不存在'):
+            with connect(self.db, write=True) as con:
+                move_result_view(con, 'missing', 'first')
+        self.create('d', draft_ref='')
+        self.assertEqual(ids(), ['c', 'a', 'b', 'd'])
+        self.assertEqual([view['view_order'] for view in select_result_views(self.db)], [1, 2, 3, 4])
+
+    def test_move_api_route(self):
+        """排序按钮走 /api/result-views/move 写请求，返回成功且顺序已改。"""
+        self.create('a', draft_ref='5.3 节图 1')
+        self.create('b', draft_ref='5.3 节图 2')
+        dist = Path(__file__).resolve().parents[1] / 'frontend' / 'dist'
+        with patch.object(Handler, 'log_message', return_value=None), ThreadingHTTPServer(('127.0.0.1', 0), partial(Handler, directory=str(dist))) as server:
+            server.db = self.db.resolve()
+            worker = threading.Thread(target=server.serve_forever, daemon=True)
+            worker.start()
+            try:
+                stamp = select_result_views(self.db)[1]['updated_at']
+                def post(origin, move):
+                    headers = {'Content-Type': 'application/json'}
+                    if origin:
+                        headers['Origin'] = origin
+                    connection = http.client.HTTPConnection('127.0.0.1', server.server_port, timeout=5)
+                    connection.request('POST', '/api/result-views/move', json.dumps({'view_id': 'b', 'move': move, 'updated_at': stamp}), headers)
+                    response = connection.getresponse()
+                    body = response.read()
+                    connection.close()
+                    return response.status, body
+                self.assertEqual(post(None, 'first'), (200, b'{"ok": true}'))
+                self.assertEqual(post('http://localhost:' + str(server.server_port), 'sideways')[0], 400)
+                self.assertEqual(post('http://127.0.0.1', 'sideways')[0], 400)
+                status, body = post('http://example.com', 'first')
+                self.assertEqual(status, 403)
+                self.assertIn('需要本地同源 JSON 请求', body.decode('utf-8'))
+            finally:
+                server.shutdown()
+                server.server_close()
+                worker.join(timeout=5)
+        self.assertEqual([view['view_id'] for view in select_result_views(self.db)], ['b', 'a'])
+
+    def test_legacy_view_order_migration(self):
+        """旧表结构缺排序列时，写事务补列并按原有图表定位顺序回填编号。"""
+        self.create('late', draft_ref='')
+        self.create('early', draft_ref='5.3 节图 3')
+        self.create('middle', draft_ref='5.3 节图 2')
+        with connect(self.db, write=True) as con:
+            con.execute('ALTER TABLE result_views DROP COLUMN view_order')
+        self.assertEqual([view['view_id'] for view in select_result_views(self.db)], ['middle', 'early', 'late'])
+        with connect(self.db, write=True):
+            pass
+        views = select_result_views(self.db)
+        self.assertEqual([view['view_id'] for view in views], ['middle', 'early', 'late'])
+        self.assertEqual([view['view_order'] for view in views], [1, 2, 3])
+        with connect(self.db, write=True):
+            pass
+        self.assertEqual([view['view_order'] for view in select_result_views(self.db)], [1, 2, 3])
 
     def test_reference_summary_and_drift(self):
         self.create(provenance={'saved_runs': [{'run_id': 'run-a'}]})

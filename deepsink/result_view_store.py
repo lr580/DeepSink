@@ -15,10 +15,13 @@ from .models import ResultView
 from .task_store import connect, contained, encode, read_snapshot
 
 SCHEMA = (
-    """CREATE TABLE IF NOT EXISTS result_views(view_id TEXT PRIMARY KEY, title TEXT NOT NULL CHECK(length(trim(title))>0), draft_ref TEXT NOT NULL DEFAULT '', source_kind TEXT NOT NULL DEFAULT 'board' CHECK(source_kind IN ('board','script')), query TEXT NOT NULL, presentation TEXT NOT NULL, provenance TEXT NOT NULL, note TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL, updated_at TEXT NOT NULL)""",
+    """CREATE TABLE IF NOT EXISTS result_views(view_id TEXT PRIMARY KEY, title TEXT NOT NULL CHECK(length(trim(title))>0), draft_ref TEXT NOT NULL DEFAULT '', source_kind TEXT NOT NULL DEFAULT 'board' CHECK(source_kind IN ('board','script')), query TEXT NOT NULL, presentation TEXT NOT NULL, provenance TEXT NOT NULL, note TEXT NOT NULL DEFAULT '', view_order INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL, updated_at TEXT NOT NULL)""",
     "CREATE UNIQUE INDEX IF NOT EXISTS result_view_ref ON result_views(draft_ref) WHERE draft_ref<>''",
 )
-""" 成果视图表与图表编号唯一索引；空 draft_ref 不受唯一约束。 """
+""" 成果视图表与图表编号唯一索引；空 draft_ref 不受唯一约束，view_order 决定卡片展示顺序。 """
+
+MOVES = ('up', 'down', 'first', 'last')
+""" 页面允许的排序动作：前移一位、后移一位、移到最前、移到最后。 """
 
 VIEW_FIELDS = tuple(item.name for item in dataclass_fields(ResultView) if item.name != 'view_id')
 """ 创建或更新时可写的字段，与 ResultView 的数据类字段保持一致。 """
@@ -200,6 +203,45 @@ def _require_view(con, view_id):
     return row
 
 
+def has_view_order(con):
+    """判断当前库是否已有排序列；只读连接的旧库需沿用图表定位顺序。"""
+    return any(row['name'] == 'view_order' for row in con.execute('PRAGMA table_info(result_views)'))
+
+
+def legacy_order_sql():
+    """返回旧库按图表定位展示的顺序子句，与迁移回填顺序保持一致。"""
+    return "(draft_ref=''),draft_ref COLLATE NOCASE,view_id"
+
+
+def ordered_view_ids(con):
+    """按当前展示顺序列出视图编号；旧库无排序列时退回图表定位顺序。"""
+    sql = 'SELECT view_id FROM result_views ORDER BY ' + ('view_order,view_id' if has_view_order(con) else legacy_order_sql())
+    return [row['view_id'] for row in con.execute(sql)]
+
+
+def migrate_view_order(con):
+    """旧任务库补排序列，并按原有图表定位顺序回填 1..n 的编号；新库或已迁移的库不做改动。"""
+    if not con.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='result_views'").fetchone() or has_view_order(con):
+        return
+    ids = ordered_view_ids(con)
+    con.execute('ALTER TABLE result_views ADD COLUMN view_order INTEGER NOT NULL DEFAULT 0')
+    con.executemany('UPDATE result_views SET view_order=? WHERE view_id=?', [(rank, identity) for rank, identity in enumerate(ids, 1)])
+
+
+def move_result_view(con, view_id, move):
+    """按页面动作移动一条视图，并把全库顺序号重写为 1..n，避免留下重复或空洞。"""
+    if move not in MOVES:
+        raise ValueError('未知排序动作：' + str(move))
+    if not con.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='result_views'").fetchone():
+        raise ValueError('成果视图不存在：' + str(view_id))
+    _require_view(con, view_id)
+    ids = ordered_view_ids(con)
+    index = ids.index(view_id)
+    target = {'up': max(0, index - 1), 'down': min(len(ids) - 1, index + 1), 'first': 0, 'last': len(ids) - 1}[move]
+    ids.insert(target, ids.pop(index))
+    con.executemany('UPDATE result_views SET view_order=? WHERE view_id=?', [(rank, identity) for rank, identity in enumerate(ids, 1)])
+
+
 def create_result_view(con, view: ResultView):
     """创建一条成果视图；同一事务内校验字段、引用运行与图表编号唯一性。"""
     fields = asdict(view)
@@ -209,7 +251,8 @@ def create_result_view(con, view: ResultView):
     if con.execute('SELECT 1 FROM result_views WHERE view_id=?', (view.view_id,)).fetchone():
         raise ValueError('视图编号已存在：' + view.view_id)
     stamp = _stamp()
-    con.execute('INSERT INTO result_views(view_id,title,draft_ref,source_kind,query,presentation,provenance,note,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?)', (view.view_id, view.title, view.draft_ref, view.source_kind, encode(fields['query']), encode(fields['presentation']), encode(fields['provenance']), view.note, stamp, stamp))
+    order = con.execute('SELECT COALESCE(MAX(view_order),0)+1 FROM result_views').fetchone()[0]
+    con.execute('INSERT INTO result_views(view_id,title,draft_ref,source_kind,query,presentation,provenance,note,view_order,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)', (view.view_id, view.title, view.draft_ref, view.source_kind, encode(fields['query']), encode(fields['presentation']), encode(fields['provenance']), view.note, order, stamp, stamp))
     return stamp
 
 
@@ -247,7 +290,7 @@ def select_result_views(db, *, connection=None):
     with read_snapshot(db, connection) as con:
         if not con.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='result_views'").fetchone():
             return []
-        rows = [dict(row) for row in con.execute('SELECT * FROM result_views ORDER BY (draft_ref=\'\'),draft_ref COLLATE NOCASE,view_id')]
+        rows = [dict(row) for row in con.execute('SELECT * FROM result_views ORDER BY ' + ('view_order,view_id' if has_view_order(con) else legacy_order_sql()))]
     for row in rows:
         for key in ('query', 'presentation', 'provenance'):
             row[key] = json.loads(row[key])
@@ -268,7 +311,9 @@ def save_result_view(db, action, data):
         current = con.execute('SELECT updated_at FROM result_views WHERE view_id=?', (identity,)).fetchone()
         if current is None or current[0] != data.get('updated_at'):
             raise ValueError('视图已变更或删除，请刷新后重试')
-        if action == 'delete':
+        if action == 'move':
+            move_result_view(con, identity, data.get('move'))
+        elif action == 'delete':
             delete_result_view(con, identity)
         elif action == 'update':
             edit_result_view(con, identity, fields)

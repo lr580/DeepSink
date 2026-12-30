@@ -75,10 +75,11 @@ def connect(db, write=False):
                 con.execute('UPDATE runs SET status=?,source_phase=? WHERE run_id=?', (status.value, phase, row['run_id']))
         if write:
             from .dispatch_store import SCHEMA as DISPATCH_SCHEMA
-            from .result_view_store import SCHEMA as RESULT_VIEW_SCHEMA
+            from .result_view_store import SCHEMA as RESULT_VIEW_SCHEMA, migrate_view_order
             from .review_store import SCHEMA as REVIEW_SCHEMA
             for statement in (*DISPATCH_SCHEMA, *RESULT_VIEW_SCHEMA, *REVIEW_SCHEMA):
                 con.execute(statement)
+            migrate_view_order(con)
             if not any(row['name'] == 'retry_task_id' for row in con.execute('PRAGMA table_info(failure_reviews)')):
                 con.execute('ALTER TABLE failure_reviews ADD COLUMN retry_task_id TEXT REFERENCES tasks')
             if any(row['name'] == 'metrics' for row in con.execute('PRAGMA table_info(runs)')):

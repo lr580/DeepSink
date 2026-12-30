@@ -113,10 +113,13 @@ class Handler(SimpleHTTPRequestHandler):
             self.payload({'error': str(exc)}, 400)
 
     def do_POST(self):
-        """ 写请求要求本地 Host 与 JSON 类型；Origin 默认必须与 Host 同源，额外放行本机 5173 开发代理。 """
+        """ 写请求要求本地 Host 与 JSON 类型；Origin 须是本机同源地址，额外放行本机 5173 开发代理。 """
         origin = 'http://' + self.headers.get('Host', '')
         given = self.headers.get('Origin', origin)
-        if not self.valid_host() or (given != origin and given not in DEV_ORIGINS) or self.headers.get_content_type() != 'application/json':
+        # 127.0.0.1 与 localhost 指同一台本机，代理改写 Host 或省略默认端口时都算同源。
+        local_origins = {origin, 'http://127.0.0.1', 'http://localhost', 'http://127.0.0.1:' + str(self.server.server_port), 'http://localhost:' + str(self.server.server_port), *DEV_ORIGINS}
+        if not self.valid_host() or given not in local_origins or self.headers.get_content_type() != 'application/json':
+            print('拒绝写请求：Host=' + str(self.headers.get('Host')) + '，Origin=' + str(self.headers.get('Origin')) + '，Content-Type=' + str(self.headers.get('Content-Type')), flush=True)
             return self.payload({'error': '需要本地同源 JSON 请求'}, 403)
         try:
             size = int(self.headers.get('Content-Length', 0))
@@ -133,7 +136,7 @@ class Handler(SimpleHTTPRequestHandler):
                 review_failure(self.server.db, data)
             elif self.path in ('/api/plans/create', '/api/plans/update', '/api/plans/delete'):
                 save_plan(self.server.db, self.path.rsplit('/', 1)[1], data)
-            elif self.path in ('/api/result-views/create', '/api/result-views/update', '/api/result-views/delete'):
+            elif self.path in ('/api/result-views/create', '/api/result-views/update', '/api/result-views/delete', '/api/result-views/move'):
                 save_result_view(self.server.db, self.path.rsplit('/', 1)[1], data)
             elif self.path == '/api/sync':
                 self.server.sync.start()

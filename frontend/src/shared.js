@@ -74,6 +74,8 @@ export function planStartDate(plan, tasks = []) {
   return matched ? matched[1] + '-' + matched[2].padStart(2, '0') + '-' + matched[3].padStart(2, '0') : ''
 }
 export const num = n => typeof n === 'number' ? n.toLocaleString('en-US',{maximumFractionDigits:4}) : '—'
+// 运行编号统一显示短号：去掉 run- 前缀后取前 8 位，完整编号放进 title 或跳转入口，避免一处全号一处短号。
+export const shortId = value => value ? String(value).replace(/^run-/, '').slice(0, 8) : ''
 export const latest = t => t.runs.at(-1) || {}
 export const cacheProgressText = p => p ? p.completed + ' / ' + p.total : ''
 // 轮次列第二行：当前建库划分与剩余时间，按日志原有的 mm:ss / 时:分:秒 换算成「x 时 x 分」；缺剩余时间时留空。

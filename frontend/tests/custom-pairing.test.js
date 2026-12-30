@@ -119,13 +119,29 @@ test('服务器口径二维切换与标准差开关写进地址栏并随视图�
   assert.match(source, /if\(customMerge\.value\)query\.set\('smerge','1'\)/)
   assert.match(source, /if\(customServerPicks\.value\.length===1\)query\.set\('server',customServerPicks\.value\[0\]\)/)
   assert.match(source, /if\(customStd\.value\)query\.set\('std','1'\)/)
+  // 忽略 condition 默认勾选（缺 icond 按勾选），切换后立即重取；参数写进地址栏并随视图保存。
+  assert.match(source, /customIgnoreCondition=ref\(q\.icond!=='0'\)/)
+  assert.match(source, /customIgnoreCondition\.value=next\.icond!=='0'/)
+  assert.match(source, /icond:customIgnoreCondition\.value\?'1':'0'/)
+  assert.match(source, /query\.set\('icond',customIgnoreCondition\.value\?'1':'0'\)/)
+  assert.match(source, /customMerge,\(\)=>customServerPicks\.value\.join\(','\),customIgnoreCondition,/)
+  assert.match(source, /<span>忽略 condition<\/span>/)
+  assert.match(source, /'条件：'\+conditions\.join\('、'\)/)
+  assert.match(source, /'seed：'\+\(seeds\.length\?seeds\.join\('、'\):'—'\)\+'（n='\+n\+'）'/)
   // 合并表单元格支持标准差第二行；合并时服务器列收起，来源机器与聚合样本数只在指标悬停里说明。
   assert.match(source, /:std="customStd"/)
   assert.match(matrix, /const spreadText=/)
   assert.match(matrix, /small class="sd"/)
-  assert.match(source, /参与聚合 n='\+n/)
   assert.match(source, /执行机：'\+row\.servers\.map\(hostName\)/)
   assert.doesNotMatch(source, /（混机）/)
+  // 悬停按行分块，且不塞完整运行编号：编号统一用短号，完整号放 title 或跳转入口。
+  assert.match(source, /parts\.join\('\\n'\)/)
+  assert.doesNotMatch(source, /customCellTip[^\n]*run_id/)
+  assert.match(source, /export const shortId|shortId\(row\.run_id\)/)
+  assert.match(source, /shortId\(s\.run_id\)/)
+  // 自选运行也能画图：复用指标对比图组件，按当前合并表取数。
+  assert.match(source, /customLayout==='matrix'&&customMatrixRows\.length[^>]*@click="chartOpen=true"/)
+  assert.match(source, /<MetricChart :columns="customMatrixColumns" :rows="matrixRows" :digits="digits"\/>/)
   // 服务器改成与 Seed、数据集一致的多选下拉（带全选/清空），不再是平铺复选框。
   assert.match(source, /:servers="Object\.keys\(hosts\)" :server-picks="customServerPicks"/)
   assert.match(source, /@update:server-picks="customServerPicks=\$event"/)
